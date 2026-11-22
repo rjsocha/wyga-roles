@@ -3,6 +3,7 @@
     - name: "KVM / Select profile owner ..."
       set_fact:
         profile_owner: "{{ host.setup.kvm.owner if host.setup.kvm.owner is defined else 'vm' }}"
+        kvm_storage: "{{ host.setup.kvm.storage.path | default('/storage/vm') }}"
 
     - name: "KVM / Create cloud profile directory structure ..."
       file:
@@ -12,20 +13,42 @@
         state: directory
         mode: "{{ kvm_profile.mode }}"
       loop:
-        - { 'path': '/storage', 'mode': '0755', 'owner': 'root', 'group': 'root' }
-        - { 'path': '/storage/vm', 'mode': '0755', 'owner': 'root', 'group': 'root' }
-        - { 'path': '/storage/vm/template', 'mode': '0755', 'owner': 'root', 'group': 'root' }
-        - { 'path': '/storage/vm/template/cloud', 'mode': '0755', 'owner': '{{ profile_owner }}', 'group': '{{ profile_owner }}' }
-        - { 'path': '/storage/vm/log', 'mode': '0750', 'owner': '{{ profile_owner }}', 'group': '{{ profile_owner }}' }
-        - { 'path': '/storage/vm/instance', 'mode': '0751', 'owner': '{{ profile_owner }}', 'group': '{{ profile_owner }}' }
+        - { 'path': '{{ kvm_storage | dirname }}', 'mode': '0755', 'owner': 'root', 'group': 'root' }
+        - { 'path': '{{ kvm_storage }}', 'mode': '0755', 'owner': 'root', 'group': 'root' }
+        - { 'path': '{{ kvm_storage }}/template', 'mode': '0755', 'owner': 'root', 'group': 'root' }
+        - { 'path': '{{ kvm_storage }}/template/cloud', 'mode': '0755', 'owner': '{{ profile_owner }}', 'group': '{{ profile_owner }}' }
+        - { 'path': '{{ kvm_storage }}/log', 'mode': '0750', 'owner': '{{ profile_owner }}', 'group': '{{ profile_owner }}' }
+        - { 'path': '{{ kvm_storage }}/instance', 'mode': '0751', 'owner': '{{ profile_owner }}', 'group': '{{ profile_owner }}' }
       loop_control:
         loop_var: kvm_profile
         label: "{{ kvm_profile.path }}"
 
-    - name: "KVM / Set immutable flag on /storage/vm/instance ..."
+    - name: "KVM / Check virt-aa-helper AppArmor profile ..."
+      stat:
+        path: "/etc/apparmor.d/usr.lib.libvirt.virt-aa-helper"
+      register: virt_aa_helper
+
+    - name: "KVM / Allow virt-aa-helper to read VM images ..."
+      block:
+        - name: "KVM / Configure virt-aa-helper local profile ..."
+          copy:
+            content: |
+              {{ kvm_storage }}/instance/** r,
+            dest: "/etc/apparmor.d/local/usr.lib.libvirt.virt-aa-helper"
+            owner: root
+            group: root
+            mode: 0644
+          register: virt_aa_helper_local
+
+        - name: "KVM / Reload virt-aa-helper AppArmor profile ..."
+          command: "apparmor_parser -r /etc/apparmor.d/usr.lib.libvirt.virt-aa-helper"
+          when: virt_aa_helper_local.changed
+      when: virt_aa_helper.stat.exists
+
+    - name: "KVM / Set immutable flag on VM instance directory ..."
       include_role:
         name: wyga/immutable-directory
       vars:
-        immutable_path: "/storage/vm/instance"
+        immutable_path: "{{ kvm_storage }}/instance"
         immutable_state: "{{ (host.setup.kvm.storage.immutable | default(false)) | bool }}"
   when: host.setup.kvm.profile is defined and host.setup.kvm.profile | lower == 'cloud'
