@@ -31,11 +31,11 @@
     kernel: "{{ needrestart_config.kernel | default(true) }}"
 
 - name: "Needrestart / Install needrestart ..."
-  apt:
-    name: needrestart
-    state: present
-    install_recommends: false
-    update_cache: true
+  include_role:
+    name: wyga/install-packages
+  vars:
+    packages:
+      - needrestart
 
 - name: "Needrestart / Monitoring marker ..."
   include_role:

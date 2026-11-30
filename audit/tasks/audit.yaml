@@ -66,10 +66,11 @@
     audit_unknown: "{{ audit_config.config | default({}) | list | difference(audit_os.conf | list) }}"
 
 - name: "Audit / Install auditd ..."
-  apt:
-    name: auditd
-    state: present
-    install_recommends: false
+  include_role:
+    name: wyga/install-packages
+  vars:
+    packages:
+      - auditd
 
 - name: "Audit / Configuration ..."
   template:

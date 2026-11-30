@@ -75,11 +75,11 @@
       {{ patterns | unique }}
 
 - name: "Updates / Install unattended-upgrades ..."
-  apt:
-    name: unattended-upgrades
-    state: present
-    install_recommends: false
-    update_cache: true
+  include_role:
+    name: wyga/install-packages
+  vars:
+    packages:
+      - unattended-upgrades
 
 - name: "Updates / Periodic ..."
   template:
