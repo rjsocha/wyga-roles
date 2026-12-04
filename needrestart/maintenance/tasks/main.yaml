@@ -196,12 +196,16 @@
   set_fact:
     needrestart_gated: "{{ needrestart_deferred | intersect(needrestart_gate | list) if needrestart_scope.stdout_lines | select('search', 'LEADER GONE') | length > 0 else [] }}"
 
+- name: "Needrestart / Maintenance / Allowed units ..."
+  set_fact:
+    needrestart_allowed: "{{ needrestart_allow | union(needrestart_maintenance) | union(needrestart_deferred | select('match', '^(' ~ (needrestart_allow_instance | map('regex_escape') | join('|')) ~ ')') | list) }}"
+
 - name: "Needrestart / Maintenance / Plan ..."
   set_fact:
     needrestart_skipped: "{{ needrestart_deferred | intersect(needrestart_skip | list) }}"
     needrestart_rebootable: "{{ needrestart_deferred | intersect(needrestart_reboot) }}"
-    needrestart_selected: "{{ needrestart_deferred | difference(needrestart_skip | list) | difference(needrestart_reboot) | difference(needrestart_gated) | intersect(needrestart_allow | union(needrestart_maintenance)) }}"
-    needrestart_reported: "{{ needrestart_deferred | difference(needrestart_skip | list) | difference(needrestart_reboot) | difference(needrestart_allow | union(needrestart_maintenance)) }}"
+    needrestart_selected: "{{ needrestart_deferred | difference(needrestart_skip | list) | difference(needrestart_reboot) | difference(needrestart_gated) | intersect(needrestart_allowed) }}"
+    needrestart_reported: "{{ needrestart_deferred | difference(needrestart_skip | list) | difference(needrestart_reboot) | difference(needrestart_allowed) }}"
     needrestart_reboot_required: "{{ needrestart_kernel in ['2', '3'] or needrestart_microcode == '2' or needrestart_service | intersect(needrestart_reboot) | length > 0 }}"
 
 - name: "Needrestart / Maintenance / Plan by action ..."

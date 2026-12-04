@@ -13,6 +13,10 @@ needrestart_allow:
   - unattended-upgrades.service
   - virtlogd.service
 
+needrestart_allow_instance:
+  - getty@
+  - serial-getty@
+
 needrestart_action:
   virtlogd.service: reload
 

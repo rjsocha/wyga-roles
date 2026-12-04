@@ -141,7 +141,7 @@ action is not always a plain restart:
 
 | Action | Units | Why |
 | --- | --- | --- |
-| `restart` | `bird`, `libvirtd`, `unattended-upgrades` | the plain case |
+| `restart` | `bird`, `libvirtd`, `unattended-upgrades`, `getty@*`, `serial-getty@*` | the plain case; a getty restart ends a login on that console |
 | `reload` | `virtlogd` | `ExecReload` sends `SIGUSR1`, on which virtlogd re-exec()s its binary and keeps all current logs and clients (`man 8 virtlogd`); a restart would cut the log of every running guest |
 | restart, but gated | `systemd-logind` | safe unless a session scope has lost its leader and still holds daemons; pulls `unattended-upgrades`, `polkit` and `omd` behind it, below |
 | host reboot | `dbus`, the kernel, the microcode | below |
@@ -149,7 +149,9 @@ action is not always a plain restart:
 | own scan | user managers | needrestart's `SIGRTMIN+25` is not enough, below |
 
 `needrestart_allow` in the role's defaults is the subset of the refused units
-every host may bring up, `needrestart_action` says how, `needrestart_gate`
+every host may bring up, `needrestart_allow_instance` the same for every
+instance of a template unit (`getty@`, `serial-getty@`: `tty1`, `ttyS0`,
+`ttyAMA0`), `needrestart_action` says how, `needrestart_gate`
 holds a unit back until its precondition is met and `needrestart_follow` names
 what has to be try-restarted behind it.
 
