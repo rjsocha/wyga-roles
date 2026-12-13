@@ -4,5 +4,5 @@ Type=loopback
 
 [Network]
 {% for ip in interface.ip %}
-Address={{ ip if '/' in ip else ip ~ '/32' }}
+Address={{ ip if '/' in ip else ip ~ ('/128' if ip | ansible.utils.ipv6 else '/32') }}
 {% endfor %}

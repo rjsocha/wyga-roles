@@ -11,7 +11,7 @@ MACAddress={{ interface.match.mac | upper }}
 IPv6AcceptRA={{ 'yes' if interface.ra | default(false) else 'no' }}
 LinkLocalAddressing={{ interface.lla | default('ipv6') | string }}
 {% for ip in interface.ip %}
-Address={{ ip if '/' in ip else ip ~ '/32' }}
+Address={{ ip if '/' in ip else ip ~ ('/128' if ip | ansible.utils.ipv6 else '/32') }}
 {% endfor %}
 {% if interface.dns is defined %}
 DNS={{ interface.dns | ansible.utils.ipaddr('address') | join(' ') }}
