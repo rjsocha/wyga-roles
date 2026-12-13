@@ -31,6 +31,12 @@ lighthouse:
     host: {{ instance.config.lighthouse.dns.bind if instance.config.lighthouse.dns.bind is defined else instance.ip | first | ansible.utils.ipaddr('address')  }}
     port: 53
   {% endif %}
+  {% if instance.config.lighthouse.remote_allow_list is defined %}
+  remote_allow_list:
+    {% for cidr, allow in instance.config.lighthouse.remote_allow_list.items() %}
+    "{{ cidr }}": {{ 'true' if allow else 'false' }}
+    {% endfor %}
+  {% endif %}
 {% endif %}
   interval: {{ instance.config.lighthouse.interval | default(60) }}
   hosts:
@@ -69,12 +75,13 @@ preferred_ranges:
 
 relay:
   {% if not instance.lighthouse %}
+  {% if instance.network.relay == false %}
+  use_relays: false
+  {% else %}
   relays:
   {% for relay in instance.config.lighthouse.hosts.keys() %}
     - "{{ relay }}"
   {% endfor %}
-  {% if instance.network.relay == false %}
-  use_relays: false
   {% endif %}
   {% else %}
   am_relay: true
