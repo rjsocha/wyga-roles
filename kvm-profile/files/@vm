@@ -1,0 +1,711 @@
+#!/bin/bash
+# Managed by the wyga/kvm-profile role - manual changes are lost on the next policy run.
+# Virtual machines of this host: create, start, stop, undefine, list.
+set -euo pipefail
+set -f
+export LC_ALL=C
+export LIBVIRT_DEFAULT_URI=qemu:///system
+
+# name  aliases  file in <storage>/template/cloud  os-variant
+IMAGES=(
+  "debian-13 debian,13 debian-13-cloud debian10"
+  "debian-12 12 debian-12-cloud debian10"
+  "ubuntu-26 ubuntu,26 ubuntu-26-cloud debian10"
+  "ubuntu-24 24 ubuntu-24-cloud debian10"
+  "ubuntu-22 22 ubuntu-22-cloud debian10"
+)
+DEFIMAGE=debian-13
+CLOUD="https://public.socha.it/cloud-image"
+CLOUDARCH=amd64
+CLOUDAGENT="CLOUD-IMAGE/1.0"
+DEFCPU=1
+DEFRAM=1024
+DEFSIZE=128
+NETWORK=default
+STORAGEFILE=/etc/site/kvm/storage
+PUBLICFILE=/etc/site/kvm/public
+QEMULOG=/var/log/libvirt/qemu
+
+ME="$(basename -- "$0")"
+
+colored() {
+  local fd="$1"
+  [[ -z ${NO_COLOR:-} ]] || return 1
+  case "${FLEET_COLOR:-}" in
+    always) return 0 ;;
+    never) return 1 ;;
+  esac
+  [[ -t ${fd} ]]
+}
+
+# The terminal is checked once, before the first $( ) where stdout is a pipe.
+COLOR1=""
+COLOR2=""
+colored 1 && COLOR1=1
+colored 2 && COLOR2=1
+
+paint() {
+  local style="$1" text="$2" fd="${3:-1}" on
+  [[ ${fd} == 2 ]] && on="${COLOR2}" || on="${COLOR1}"
+  if [[ -n ${on} ]]; then
+    printf '\e[%sm%s\e[0m' "${style}" "${text}"
+  else
+    printf '%s' "${text}"
+  fi
+}
+
+error() {
+  printf '%s %s\n' "$(paint '1;31' 'error:' 2)" "$*" >&2
+}
+
+die() {
+  error "$@"
+  exit 1
+}
+
+usage() {
+  local c='1;33' d='36'
+  cat <<EOF
+$(paint "$c" "${ME}") - virtual machines of this host
+
+  $(paint "$c" "${ME} +<name>") [options]             create a machine (create)
+  $(paint "$c" "${ME} -<name>") [-<name>...]          undefine, the disk stays (undefine)
+  $(paint "$c" "${ME} --<name>") [--<name>...]        remove the disk of an undefined machine (purge)
+
+  $(paint "$c" "${ME} create") <name> [options]
+  $(paint "$c" "${ME} start|stop|shutdown|status") <name>...
+  $(paint "$c" "${ME} undefine|purge|protect|unprotect") <name>...
+  $(paint "$c" "${ME} list|ls|l") [pattern]
+  $(paint "$c" "${ME} list-ip|list-np|public|images")
+  $(paint "$c" "${ME} ip|console") <name>
+
+  $(paint "$d" "stop")      powers off at once, $(paint "$d" "shutdown") shuts the guest down
+  $(paint "$d" "protect")   blocks stop, shutdown, undefine and purge
+
+  create options:
+    $(paint "$d" "image:")<name|alias>    image from the table ($(paint "$d" "${ME} images")), default ${DEFIMAGE}
+    $(paint "$d" "cpu:")<count>           cores, default ${DEFCPU}
+    $(paint "$d" "ram:")<size>            GB below 128, MB from 128, default ${DEFRAM} MB
+    $(paint "$d" "size:")<GB>             disk 4-1024 GB (also $(paint "$d" "disk:")), default ${DEFSIZE}
+    $(paint "$d" "public:")<address>      public address from ${PUBLICFILE} ($(paint "$d" "${ME} public"))
+    $(paint "$d" "mac:")<mac>             interface on the public bridge with this MAC
+    $(paint "$d" "if:1")                  no second interface in the internal network
+    $(paint "$d" "bridge:")<bridge>       first interface on this bridge instead of network ${NETWORK}
+    $(paint "$d" "+bridge:")<bridge>      additional interface on a bridge
+    $(paint "$d" "fw:")bios|uefi          firmware (also $(paint "$d" "firmware:")), default bios
+    $(paint "$d" "vsock:")on|off|<cid>    vsock device (ssh vsock/<cid> from the host), default on (CID from libvirt)
+    $(paint "$d" "explain:on")            print the commands, do nothing
+EOF
+}
+
+storage() {
+  local line
+  if [[ -r ${STORAGEFILE} ]]; then
+    while read -r line; do
+      [[ -z ${line} || ${line} == \#* ]] && continue
+      printf '%s' "${line}"
+      return
+    done < "${STORAGEFILE}"
+  fi
+  printf '/storage/vm'
+}
+
+STORAGE="$(storage)"
+INSTANCE="${STORAGE}/instance"
+TEMPLATE="${STORAGE}/template/cloud"
+LOGDIR="${STORAGE}/log"
+PUBDIR="${STORAGE}/network/public"
+
+PUBBRIDGE=""
+PUBGW=""
+PUBADDRS=()
+declare -A PUBMAC=()
+if [[ -r ${PUBLICFILE} ]]; then
+  while read -r first second _; do
+    [[ -z ${first} || ${first} == \#* ]] && continue
+    if [[ ${first} == bridge ]]; then
+      PUBBRIDGE="${second}"
+    elif [[ ${first} == gateway ]]; then
+      PUBGW="${second}"
+    else
+      PUBADDRS+=("${first}")
+      PUBMAC["${first}"]="${second:-}"
+    fi
+  done < "${PUBLICFILE}"
+fi
+
+log() {
+  local who="${SUDO_USER:-root}"
+  [[ -d ${LOGDIR} ]] || return 0
+  ( umask 077
+    printf '[%s] %-24.24s %s\n' "$(date -R)" "${who}" "$*" >> "${LOGDIR}/operations.$(date +%Y%m)" )
+}
+
+# Last error line of virsh/qemu-img without the "error: " prefix.
+reason() {
+  local line last=""
+  while IFS= read -r line; do
+    [[ -n ${line} ]] && last="${line#error: }"
+  done <<< "$1"
+  printf '%s' "${last}"
+}
+
+checkname() {
+  [[ $1 =~ ^[a-z0-9][a-z0-9.-]*$ ]] || { error "incorrect vm specification..."; return 1; }
+}
+
+exists() {
+  virsh dominfo "$1" &>/dev/null
+}
+
+state() {
+  virsh domstate "$1" 2>/dev/null || true
+}
+
+# Markers <storage>/network/public/<address> hold the machine name: the address is taken while its disk exists.
+publicowners() {
+  local file
+  [[ -d ${PUBDIR} ]] || return 0
+  while IFS= read -r file; do
+    printf '%s %s\n' "${file}" "$(< "${PUBDIR}/${file}")"
+  done < <(find "${PUBDIR}" -mindepth 1 -maxdepth 1 -type f -printf '%f\n')
+}
+
+protected() {
+  [[ -f ${INSTANCE}/$1.vm.protect ]]
+}
+
+# run <name> <operation> <before> <after> <command...>
+run() {
+  local name="$1" op="$2" before="$3" after="$4" output
+  shift 4
+  log "${name} ${before}"
+  if output="$("$@" 2>&1)"; then
+    log "${name} ${after}"
+    return 0
+  fi
+  log "${name} ${op} FAILED: $(reason "${output}")"
+  printf '%s\n' "${output}" >&2
+  return 1
+}
+
+image() {
+  local want="$1" entry name short file variant
+  for entry in "${IMAGES[@]}"; do
+    read -r name short file variant <<< "${entry}"
+    if [[ ${want} == "${name}" || ,${short}, == *,"${want}",* ]]; then
+      IMGNAME="${name}" IMGFILE="${TEMPLATE}/${file}" IMGVARIANT="${variant}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# fetch <file> - the image from the cloud, downloaded again when its .md marker changes.
+fetch() {
+  local file="$1" path="${TEMPLATE}/$1" url="${CLOUD}/${CLOUDARCH}/$1" remote
+  if ! remote="$(curl --retry 4 --connect-timeout 10 -A "${CLOUDAGENT}" -sf "${url}.md")"; then
+    [[ -r ${path} ]] && return 0
+    die "image ${file}: unable to reach ${CLOUD}"
+  fi
+  if [[ -s ${path} && -s ${path}.md && $(< "${path}.md") == "${remote}" ]]; then
+    return 0
+  fi
+  log "image ${file} downloading"
+  rm -f -- "${path}.download"
+  if ! curl --retry 4 --connect-timeout 10 -A "${CLOUDAGENT}" -sfo "${path}.download" "${url}.zst"; then
+    rm -f -- "${path}.download"
+    log "image ${file} download FAILED"
+    die "image ${file}: download failed"
+  fi
+  mv -f -- "${path}.download" "${path}.zst"
+  zstd --decompress --quiet --force --rm "${path}.zst" || die "image ${file}: unable to decompress"
+  chmod 0600 -- "${path}"
+  printf '%s' "${remote}" > "${path}.md"
+  chmod 0600 -- "${path}.md"
+  log "image ${file} downloaded"
+}
+
+imgformat() {
+  qemu-img info -- "$1" 2>/dev/null | awk -F': ' '/^file format:/ {print $2; exit}'
+}
+
+ipint() {
+  local IFS=. a b c d
+  read -r a b c d <<< "$1"
+  printf '%s' $(( (a << 24) + (b << 16) + (c << 8) + d ))
+}
+
+# within <address> <network>... - the IPv4 address is in one of the networks.
+within() {
+  local ip net bits
+  ip="$(ipint "$1")"
+  shift
+  for net in "$@"; do
+    bits="${net#*/}"
+    if (( ((ip ^ $(ipint "${net%/*}")) >> (32 - bits)) == 0 )); then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Addresses from the guest agent; the second argument selects the family (default ipv4).
+agentaddresses() {
+  virsh domifaddr "$1" --source agent 2>/dev/null \
+    | awk -v family="^(${2:-ipv4})\$" 'NR > 2 && $3 ~ family {sub(/\/.*/, "", $4); print $4}'
+}
+
+# Address of the machine in the internal network: from the DHCP lease, then from the guest agent.
+address() {
+  local addr
+  addr="$(virsh domifaddr "$1" --source lease 2>/dev/null \
+    | awk 'NR > 2 && $3 == "ipv4" {sub(/\/.*/, "", $4); print $4; exit}')"
+  if [[ -z ${addr} ]]; then
+    while read -r addr; do
+      [[ -n ${addr} && ! -v PUBMAC[${addr}] ]] || continue
+      within "${addr}" 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 && continue
+      break
+    done < <(agentaddresses "$1")
+  fi
+  printf '%s' "${addr}"
+}
+
+esc() {
+  [[ -z ${COLOR1} ]] || printf '\e[%sm' "$1"
+}
+
+# Color of an address in the machine list; a skipped address is not listed.
+ipcolor() {
+  local ip="${1,,}"
+  if [[ ${ip} == *:* ]]; then
+    case "${ip}" in
+      ::1|fe[89ab]*:*) return 1 ;;
+      [23]*) printf '1;31' ;;
+      *) printf '36' ;;
+    esac
+    return 0
+  fi
+  within "${ip}" 192.168.0.0/16 172.16.0.0/12 127.0.0.0/8 254.254.254.254/32 100.100.100.100/32 && return 1
+  if ! within "${ip}" 100.64.0.0/10 198.18.0.0/22 198.18.64.0/18 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 240.0.0.0/4; then
+    printf '1;31'
+  elif within "${ip}" 198.18.0.0/22 198.18.64.0/18 240.0.0.0/4; then
+    printf '33'
+  else
+    printf '36'
+  fi
+}
+
+# Command ready to paste: an argument with a shell special character goes in single quotes.
+shell() {
+  local arg out=()
+  for arg in "$@"; do
+    if [[ ${arg} =~ ^[A-Za-z0-9_@%+=:,./-]+$ ]]; then
+      out+=("${arg}")
+    else
+      out+=("'${arg//\'/\'\\\'\'}'")
+    fi
+  done
+  printf '%s\n' "${out[*]}"
+}
+
+# An instance directory with the i flag stops the creation; a failed lsattr read does not block.
+immutable() {
+  local attrs
+  attrs="$(lsattr -d "${INSTANCE}" 2>/dev/null)" || return 0
+  [[ ${attrs%% *} != *i* ]] || die "${INSTANCE} is immutable, can't create new virtual machine"
+}
+
+cmdcreate() {
+  local name="${1:-}" arg value cpu="${DEFCPU}" ram="${DEFRAM}" size="${DEFSIZE}" img="${DEFIMAGE}"
+  local mac="" bridge="" onlyone="" fw=bios explain="" extra=() opts=() tap n disk public=""
+  local vsock="cid.auto=yes"
+  [[ -n ${name} ]] || die "missing name..."
+  name="${name,,}"
+  checkname "${name}" || exit 1
+  shift
+  for arg in "$@"; do
+    value="${arg#*:}"
+    case "${arg,,}" in
+      image:*) img="${value,,}" ;;
+      cpu:*)
+        [[ ${value} =~ ^[1-9][0-9]*$ ]] || die "incorrect CPU count!"
+        cpu="${value}" ;;
+      ram:*)
+        [[ ${value} =~ ^[1-9][0-9]*$ ]] || die "incorrect RAM size!"
+        if (( value < 128 )); then ram=$(( value << 10 )); else ram="${value}"; fi ;;
+      size:*|disk:*|disc:*)
+        [[ ${value} =~ ^[0-9]+$ ]] || die "incorrect STORAGE size!"
+        (( value >= 4 )) || die "STORAGE size too small!"
+        (( value <= 1024 )) || die "STORAGE size too large!"
+        size="${value}" ;;
+      public:*)
+        [[ -v PUBMAC[${value}] ]] || die "unknown public address"
+        [[ -n ${PUBBRIDGE} ]] || die "no bridge line in ${PUBLICFILE}"
+        mac="${PUBMAC[${value}]}"
+        public="${value}"
+        bridge="${PUBBRIDGE}" ;;
+      mac:*)
+        [[ ${value^^} =~ ^([0-9A-F]{2}:){5}[0-9A-F]{2}$ ]] || die "incorrect MAC address!"
+        [[ -n ${PUBBRIDGE} ]] || die "no bridge line in ${PUBLICFILE}"
+        mac="${value}"
+        bridge="${PUBBRIDGE}" ;;
+      if:1|if:one) onlyone=1 ;;
+      bridge:*) bridge="${value}" ;;
+      +bridge:*) extra+=("${value}") ;;
+      fw:bios|firmware:bios) fw=bios ;;
+      fw:uefi|fw:efi|firmware:uefi|firmware:efi) fw=uefi ;;
+      vsock:on) vsock="cid.auto=yes" ;;
+      vsock:off) vsock="" ;;
+      vsock:*)
+        [[ ${value} =~ ^[1-9][0-9]*$ ]] && (( value > 2 )) || die "incorrect vsock CID (3 and up)!"
+        vsock="cid.auto=no,cid.address=${value}" ;;
+      explain:on) explain=1 ;;
+      *) die "unsupported option ${arg}" ;;
+    esac
+  done
+
+  image "${img}" || die "unknown image selected"
+  disk="${INSTANCE}/${name}.vm"
+
+  tap="$(printf '%s' "${name}" | md5sum)"
+  tap="vm-${tap:22:10}"
+  n=1
+  if [[ -n ${bridge} ]]; then
+    opts+=(--network "bridge=${bridge},model=virtio${mac:+,mac=${mac^^}},target=${tap}-${n}")
+    (( n++ ))
+    if [[ ${bridge} == "${PUBBRIDGE}" && -n ${PUBBRIDGE} && -z ${onlyone} ]]; then
+      opts+=(--network "network=${NETWORK},model=virtio,target=${tap}-${n}")
+      (( n++ ))
+    fi
+  else
+    opts+=(--network "network=${NETWORK},model=virtio,target=${tap}-${n}")
+    (( n++ ))
+  fi
+  for arg in "${extra[@]}"; do
+    opts+=(--network "bridge=${arg},model=virtio,target=${tap}-${n}")
+    (( n++ ))
+  done
+  [[ ${fw} == uefi ]] && opts+=(--boot uefi)
+  [[ -n ${vsock} ]] && opts+=(--vsock "${vsock}")
+
+  local install=(virt-install --name "${name}" --os-variant "${IMGVARIANT}"
+    --memory "${ram}" --vcpus "sockets=1,threads=1,cores=${cpu}"
+    --disk "path=${disk},format=qcow2,bus=virtio,cache=writeback"
+    --metadata "title=${name} (${IMGNAME}@${fw^^})"
+    --graphics spice,image.compression=auto_glz
+    --channel unix,target_type=virtio,name=org.qemu.guest_agent.0
+    --cpu mode=host-passthrough --hvm --virt-type kvm
+    --noautoconsole --import --quiet "${opts[@]}")
+
+  if [[ -n ${explain} ]]; then
+    {
+      shell lsattr -d "${INSTANCE}"
+      shell qemu-img convert -q -O qcow2 "${IMGFILE}" "${disk}"
+      shell chmod 0600 -- "${disk}"
+      shell qemu-img resize -q "${disk}" "${size}G"
+      shell "${install[@]}"
+      shell virsh autostart "${name}"
+    } >&2
+    immutable
+    return 0
+  fi
+
+  exists "${name}" && die "instance ${name} already exists..."
+  [[ -e ${disk} ]] && die "disk ${disk} already exists (${ME} --${name} removes it)"
+  if [[ -n ${public} ]]; then
+    [[ -d ${PUBDIR} ]] || die "directory ${PUBDIR} missing (role wyga/kvm-profile)"
+    [[ ! -e ${PUBDIR}/${public} ]] || die "public address ${public} is used by $(< "${PUBDIR}/${public}")"
+  fi
+  immutable
+  fetch "${IMGFILE##*/}"
+  local fmt
+  fmt="$(imgformat "${IMGFILE}")"
+  [[ -n ${fmt} ]] || die "image ${IMGFILE}: unknown format"
+
+  local output
+  log "${name} creating ${cpu}/${ram}/${IMGNAME}/${size}G"
+  if ! output="$( { qemu-img convert -q -f "${fmt}" -O qcow2 "${IMGFILE}" "${disk}" \
+        && chmod 0600 -- "${disk}" \
+        && { [[ -z ${public} ]] || printf '%s\n' "${name}" > "${PUBDIR}/${public}"; } \
+        && qemu-img resize -q "${disk}" "${size}G" \
+        && "${install[@]}" \
+        && virsh autostart "${name}" >/dev/null; } 2>&1 )"; then
+    log "${name} create FAILED: $(reason "${output}")"
+    die "${name}: create: $(reason "${output}")"
+  fi
+  log "${name} created ${cpu}/${ram}/${IMGNAME}/${size}G"
+
+  local i addr=""
+  for (( i = 0; i < 60; i++ )); do
+    addr="$(address "${name}")"
+    [[ -z ${addr} ]] || break
+    sleep 0.3
+  done
+  [[ -z ${addr} ]] || printf '%s\n' "${addr}"
+}
+
+onestart() {
+  run "$1" start starting started virsh start "$1"
+}
+
+onestop() {
+  protected "$1" && { error "$1 is protected"; return 1; }
+  run "$1" stop stopping stopped virsh destroy "$1"
+}
+
+oneshutdown() {
+  protected "$1" && { error "$1 is protected"; return 1; }
+  run "$1" shutdown "shutting down" "shut down" virsh shutdown "$1" --mode agent,acpi
+}
+
+onestatus() {
+  local s
+  s="$(state "$1")"
+  [[ -z ${s} ]] || printf '%s\n' "${s}"
+}
+
+undefine() {
+  if [[ $(state "$1") != "shut off" ]]; then
+    virsh destroy "$1" || return 1
+  fi
+  virsh undefine "$1" --managed-save --snapshots-metadata --checkpoints-metadata --nvram
+}
+
+oneundefine() {
+  protected "$1" && { error "$1 is protected"; return 1; }
+  run "$1" undefine undefining undefined undefine "$1"
+}
+
+onepurge() {
+  exists "$1" && { error "vm $1 still exists!"; return 1; }
+  protected "$1" && { error "$1 is protected"; return 1; }
+  [[ -f ${INSTANCE}/$1.vm ]] || { error "$1: no disk ${INSTANCE}/$1.vm"; return 1; }
+  run "$1" purge purging purged purge "$1"
+}
+
+purge() {
+  local addr owner
+  rm -f -- "${INSTANCE}/$1.vm" || return 1
+  while read -r addr owner; do
+    [[ ${owner} != "$1" ]] || rm -f -- "${PUBDIR}/${addr}" || return 1
+  done < <(publicowners)
+  [[ ! -d ${QEMULOG} ]] || find "${QEMULOG}" -maxdepth 1 \( -name "$1.log" -o -name "$1.log.*" \) -delete
+}
+
+oneprotect() {
+  [[ -f ${INSTANCE}/$1.vm ]] || { error "$1: no disk ${INSTANCE}/$1.vm"; return 1; }
+  run "$1" protect protecting protected touch -- "${INSTANCE}/$1.vm.protect"
+}
+
+oneunprotect() {
+  run "$1" unprotect unprotecting unprotected rm -f -- "${INSTANCE}/$1.vm.protect"
+}
+
+# each <function> <name>... - an error for one name does not stop the others.
+each() {
+  local fn="$1" name rc=0
+  shift
+  [[ $# -gt 0 ]] || die "missing name..."
+  for name in "$@"; do
+    name="${name,,}"
+    if checkname "${name}"; then
+      "${fn}" "${name}" || rc=1
+    else
+      rc=1
+    fi
+  done
+  return "${rc}"
+}
+
+# vsock CID from the domain XML: [NN], [--] without the device or when stopped with an automatic CID.
+vsockcid() {
+  local xml="$1" s="$2" tag auto address
+  tag="$(grep -o '<cid [^>]*>' <<< "${xml}" | head -1)"
+  auto="$(sed -n "s/.* auto='\([a-z]*\)'.*/\1/p" <<< "${tag}")"
+  address="$(sed -n "s/.* address='\([0-9]*\)'.*/\1/p" <<< "${tag}")"
+  if [[ -z ${address} || ( ${auto} == yes && ${s} != running ) ]]; then
+    printf '[--]'
+  else
+    printf '[%02d]' "${address}"
+  fi
+}
+
+disks() {
+  [[ -d ${INSTANCE} ]] || return 0
+  find "${INSTANCE}" -mindepth 1 -maxdepth 1 -name '*.vm' -printf '%f\n' | sed 's/\.vm$//' | sort
+}
+
+cmdlist() {
+  local pattern="${1:-.+}" domains name s lock order maxlen=0 rows=() reset=""
+  local info cpu ram hs color shown icon cid ip ips iplen ipc orphan xml
+  domains=" $(virsh list --all --name 2>/dev/null | tr '\n' ' ') "
+  for name in ${domains}; do
+    grep -Eqi -- "${pattern}" <<< "${name}" || continue
+    case "$(state "${name}")" in
+      running) order=0 ;;
+      paused) order=1 ;;
+      "shut off") order=2 ;;
+      "in shutdown") order=3 ;;
+      *) order=4 ;;
+    esac
+    protected "${name}" && lock=0 || lock=1
+    rows+=("${lock} ${order} ${name}")
+    (( ${#name} <= maxlen )) || maxlen=${#name}
+  done
+  (( maxlen <= 40 )) || maxlen=40
+  [[ -z ${COLOR1} ]] || reset=$'\e[0m'
+  while read -r lock order name; do
+    [[ -n ${name:-} ]] || continue
+    s="$(state "${name}")"
+    case "${s}" in
+      running) hs="$(esc '1;33')running" ;;
+      paused) hs="$(esc 36)paused" ;;
+      "in shutdown") hs="$(esc 31)stopping" ;;
+      "shut off") hs="$(esc 31)stopped" ;;
+      "no state") hs="no state" ;;
+      idle) hs="blocked" ;;
+      crashed) hs="crashed" ;;
+      *) hs="unknown" ;;
+    esac
+    case "${s}" in
+      running) (( lock == 0 )) && color='1;32' || color=32 ;;
+      "shut off"|"in shutdown") color=31 ;;
+      paused) color=33 ;;
+      *) color=36 ;;
+    esac
+    shown="${name}"
+    (( ${#name} <= maxlen )) || shown="${name:0:maxlen-3}..."
+    xml="$(virsh dumpxml "${name}" 2>/dev/null)"
+    if (( lock == 0 )); then
+      icon='🔒'
+    elif grep -q '<description>rskvm' <<< "${xml}"; then
+      icon='⚡'
+    else
+      icon='  '
+    fi
+    cid="$(vsockcid "${xml}" "${s}")"
+    info="$(virsh dominfo "${name}" 2>/dev/null)"
+    cpu="$(awk -F: '/^CPU\(s\)/ {gsub(/ /, "", $2); print $2}' <<< "${info}")"
+    ram="$(awk -F: '/^Max memory/ {print int($2 / 1048576)}' <<< "${info}")"
+    ips=""
+    iplen=0
+    if [[ ${s} == running ]]; then
+      while read -r ip; do
+        [[ -n ${ip} ]] || continue
+        ipc="$(ipcolor "${ip}")" || continue
+        if (( iplen + ${#ip} + 1 > 80 )); then
+          ips+=" ..."
+          break
+        fi
+        ips+="${ips:+ }$(esc "${ipc}")${ip}${reset}"
+        (( iplen += ${#ip} + 1 ))
+      done < <(agentaddresses "${name}" 'ipv4|ipv6')
+    fi
+    printf '%s%s %s%-*s%s %12s%s %2s %3sGB   %s%s\n' "${icon}" "${cid}" "$(esc "${color}")" "${maxlen}" "${shown}" "${reset}" \
+      "${hs}" "${reset}" "${cpu}" "${ram}" "${ips}" "${reset}"
+  done < <(printf '%s\n' "${rows[@]:-}" | sort -k1,1n -k2,2n -k3,3)
+  [[ -z ${1:-} ]] || return 0
+  while read -r orphan; do
+    [[ -n ${orphan} && ${domains} != *" ${orphan} "* ]] || continue
+    printf '💀 %s\n' "${orphan}"
+  done < <(disks)
+}
+
+cmdlistip() {
+  local name addr mark
+  while read -r name; do
+    [[ -n ${name} ]] || continue
+    addr="$(address "${name}")"
+    protected "${name}" && mark="*" || mark=""
+    printf '%-16.16s %s%s\n' "${addr:-0.0.0.0}" "${name}" "${mark}"
+  done < <(disks)
+}
+
+cmdlistnp() {
+  local name
+  while read -r name; do
+    [[ -n ${name} ]] || continue
+    protected "${name}" || printf '%s\n' "${name}"
+  done < <(disks)
+}
+
+cmdip() {
+  local name="${1:-}" addr
+  [[ -n ${name} ]] || die "missing name..."
+  name="${name,,}"
+  checkname "${name}" || exit 1
+  addr="$(address "${name}")"
+  [[ -z ${addr} ]] || printf '%s\n' "${addr}"
+}
+
+cmdconsole() {
+  local name="${1:-}"
+  [[ -n ${name} ]] || die "missing name..."
+  name="${name,,}"
+  checkname "${name}" || exit 1
+  [[ -f ${INSTANCE}/${name}.vm ]] || die "no such virtual machine..."
+  [[ $(state "${name}") == running ]] || die "vm not running..."
+  exec virsh console --force "${name}"
+}
+
+cmdpublic() {
+  local addr owner
+  local -A used=()
+  [[ -r ${PUBLICFILE} ]] || die "no public network for machines on this host (${PUBLICFILE})"
+  while read -r addr owner; do
+    used[${addr}]="${owner}"
+  done < <(publicowners)
+  for addr in "${PUBADDRS[@]}"; do
+    owner="${used[${addr}]:-}"
+    printf '%-16s %s%s\n' "${addr}" "${PUBMAC[${addr}]^^}" "${owner:+ $(paint '1;33' "${owner}")}"
+  done
+  [[ -z ${PUBGW} ]] || printf '%-16s %s\n' "${PUBGW}" "$(paint '36' 'GATEWAY')"
+}
+
+cmdimages() {
+  local entry name short file mark
+  for entry in "${IMAGES[@]}"; do
+    read -r name short file _ <<< "${entry}"
+    if [[ -r ${TEMPLATE}/${file} ]]; then
+      mark="$(paint '32' 'present')"
+    else
+      mark="$(paint '31' 'missing')"
+    fi
+    printf '%-12s %-12s %s %s\n' "${name}" "${short}" "${mark}" "${TEMPLATE}/${file}"
+  done
+}
+
+case "${1:-}" in
+  ''|-h|--help|help)
+    usage
+    exit 0
+    ;;
+esac
+
+[[ ${EUID} -eq 0 ]] || die "run as root (sudo ${ME} ...)"
+
+cmd="$1"
+shift
+case "${cmd}" in
+  --*) set -- "${cmd#--}" "$@"; each onepurge "${@#--}" ;;
+  -*) set -- "${cmd#-}" "$@"; each oneundefine "${@#-}" ;;
+  +*) cmdcreate "${cmd#+}" "$@" ;;
+  create) cmdcreate "$@" ;;
+  start) each onestart "$@" ;;
+  stop) each onestop "$@" ;;
+  shutdown) each oneshutdown "$@" ;;
+  status) each onestatus "$@" ;;
+  undefine) each oneundefine "$@" ;;
+  purge) each onepurge "$@" ;;
+  protect) each oneprotect "$@" ;;
+  unprotect) each oneunprotect "$@" ;;
+  list|ls|l) cmdlist "$@" ;;
+  list-ip) cmdlistip ;;
+  list-np) cmdlistnp ;;
+  ip) cmdip "$@" ;;
+  console) cmdconsole "$@" ;;
+  public) cmdpublic ;;
+  images) cmdimages ;;
+  *) usage >&2; exit 1 ;;
+esac

@@ -1,0 +1,8 @@
+#jinja2: trim_blocks: True, lstrip_blocks: True
+bridge {{ host.setup.kvm.public.bridge | default('host0') }}
+{% if host.setup.kvm.public.gateway is defined %}
+gateway {{ host.setup.kvm.public.gateway }}
+{% endif %}
+{% for entry in host.setup.kvm.public.address | default([]) %}
+{{ entry.ip }}{{ ' ' ~ entry.mac if entry.mac is defined else '' }}
+{% endfor %}

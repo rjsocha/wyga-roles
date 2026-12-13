@@ -52,3 +52,7 @@
         immutable_path: "{{ kvm_storage }}/instance"
         immutable_state: "{{ (host.setup.kvm.storage.immutable | default(false)) | bool }}"
   when: host.setup.kvm.profile is defined and host.setup.kvm.profile | lower == 'cloud'
+
+- name: "KVM / VPS profile setup ..."
+  include_tasks: vps.yaml
+  when: host.setup.kvm.profile is defined and host.setup.kvm.profile | lower == 'vps'

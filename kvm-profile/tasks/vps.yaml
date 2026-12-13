@@ -1,0 +1,136 @@
+- name: "KVM / VPS profile configuration check ..."
+  assert:
+    that:
+      - host.setup.kvm.public | default({}) is mapping
+      - host.setup.kvm.public | default({}) | list | difference(['bridge', 'gateway', 'address']) == []
+      - host.setup.kvm.public.gateway is not defined or host.setup.kvm.public.gateway | ansible.utils.ipaddr('address') is not false
+      - host.setup.kvm.public.address | default([]) | type_debug == 'list'
+    fail_msg: "setup.kvm.public: 'bridge', 'gateway' (an address) and 'address', a list of entries with 'ip' and an optional quoted 'mac'"
+    quiet: true
+
+- name: "KVM / VPS profile public addresses check ..."
+  assert:
+    that:
+      - kvm_public is mapping
+      - kvm_public.keys() | difference(['ip', 'mac']) == []
+      - kvm_public.ip is defined and kvm_public.ip | ansible.utils.ipaddr('address') is not false
+      - kvm_public.mac is not defined or (kvm_public.mac is string and kvm_public.mac is match('^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$'))
+    fail_msg: "setup.kvm.public.address: 'ip' is required, 'mac' must be a quoted MAC address ({{ kvm_public }})"
+    quiet: true
+  loop: "{{ host.setup.kvm.public.address | default([]) }}"
+  loop_control:
+    loop_var: kvm_public
+    label: "{{ kvm_public.ip | default(kvm_public) }}"
+
+- name: "KVM / VPS profile storage ..."
+  set_fact:
+    kvm_storage: "{{ host.setup.kvm.storage.path | default('/storage/vm') }}"
+
+- name: "KVM / VPS profile tools ..."
+  include_role:
+    name: wyga/install-packages
+  vars:
+    packages:
+      - curl
+      - zstd
+
+- name: "KVM / Create VPS profile directory structure ..."
+  file:
+    path: "{{ kvm_profile.path }}"
+    owner: root
+    group: "{{ kvm_profile.group }}"
+    state: directory
+    mode: "{{ kvm_profile.mode }}"
+  loop:
+    - { 'path': '{{ kvm_storage | dirname }}', 'mode': '0755', 'group': 'root' }
+    - { 'path': '{{ kvm_storage }}', 'mode': '0750', 'group': 'kvm' }
+    - { 'path': '{{ kvm_storage }}/template', 'mode': '0750', 'group': 'kvm' }
+    - { 'path': '{{ kvm_storage }}/template/cloud', 'mode': '0750', 'group': 'kvm' }
+    - { 'path': '{{ kvm_storage }}/log', 'mode': '0750', 'group': 'kvm' }
+    - { 'path': '{{ kvm_storage }}/instance', 'mode': '0750', 'group': 'kvm' }
+    - { 'path': '{{ kvm_storage }}/network', 'mode': '0750', 'group': 'kvm' }
+    - { 'path': '{{ kvm_storage }}/network/public', 'mode': '0750', 'group': 'kvm' }
+  loop_control:
+    loop_var: kvm_profile
+    label: "{{ kvm_profile.path }}"
+
+- name: "KVM / Find VPS profile images and logs ..."
+  find:
+    paths: "{{ kvm_files.path }}"
+    patterns: "{{ kvm_files.pattern }}"
+  loop:
+    - { 'path': '{{ kvm_storage }}/template/cloud', 'pattern': '*' }
+    - { 'path': '{{ kvm_storage }}/instance', 'pattern': '*.vm' }
+    - { 'path': '{{ kvm_storage }}/log', 'pattern': '*' }
+  loop_control:
+    loop_var: kvm_files
+    label: "{{ kvm_files.path }}"
+  register: kvm_vps_files
+
+- name: "KVM / VPS profile images and logs are private ..."
+  file:
+    path: "{{ kvm_file }}"
+    mode: "0600"
+  loop: "{{ kvm_vps_files.results | map(attribute='files') | flatten | map(attribute='path') | sort }}"
+  loop_control:
+    loop_var: kvm_file
+
+- name: "KVM / VPS profile storage location ..."
+  copy:
+    content: "{{ kvm_storage }}\n"
+    dest: /etc/site/kvm/storage
+    owner: root
+    group: root
+    mode: 0644
+
+- name: "KVM / VPS profile public network ..."
+  template:
+    src: kvm/public
+    dest: /etc/site/kvm/public
+    owner: root
+    group: root
+    mode: 0644
+  when: host.setup.kvm.public is defined
+
+- name: "KVM / VPS profile without public network ..."
+  file:
+    path: /etc/site/kvm/public
+    state: absent
+  when: host.setup.kvm.public is not defined
+
+- name: "KVM / Check virt-aa-helper AppArmor profile ..."
+  stat:
+    path: "/etc/apparmor.d/usr.lib.libvirt.virt-aa-helper"
+  register: virt_aa_helper
+
+- name: "KVM / Allow virt-aa-helper to read VM images ..."
+  block:
+    - name: "KVM / Configure virt-aa-helper local profile ..."
+      copy:
+        content: |
+          {{ kvm_storage }}/instance/** r,
+        dest: "/etc/apparmor.d/local/usr.lib.libvirt.virt-aa-helper"
+        owner: root
+        group: root
+        mode: 0644
+      register: virt_aa_helper_local
+
+    - name: "KVM / Reload virt-aa-helper AppArmor profile ..."
+      command: "apparmor_parser -r /etc/apparmor.d/usr.lib.libvirt.virt-aa-helper"
+      when: virt_aa_helper_local.changed
+  when: virt_aa_helper.stat.exists
+
+- name: "KVM / Set immutable flag on VM instance directory ..."
+  include_role:
+    name: wyga/immutable-directory
+  vars:
+    immutable_path: "{{ kvm_storage }}/instance"
+    immutable_state: "{{ (host.setup.kvm.storage.immutable | default(false)) | bool }}"
+
+- name: "KVM / VPS profile machine tool ..."
+  copy:
+    src: "@vm"
+    dest: "/usr/local/sbin/@vm"
+    owner: root
+    group: root
+    mode: 0700
