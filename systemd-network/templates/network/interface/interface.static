@@ -25,8 +25,12 @@ LLMNR=no
 [Route]
 Destination={{ route.to if route.to != 'default'
                 else ('::/0' if route.via | ansible.utils.ipv6 else '0.0.0.0/0') }}
+{% if route.type is defined %}
+Type={{ route.type }}
+{% else %}
 Gateway={{ route.via }}
   {% if route.onlink | default(false) %}
 GatewayOnLink=yes
   {% endif %}
+{% endif %}
 {% endfor %}

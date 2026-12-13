@@ -181,13 +181,28 @@
 - name: "Verify interface.route ..."
   assert:
     that:
-      - route.keys() | difference(['to', 'via','onlink']) == []
+      - route.keys() | difference(['to', 'via', 'onlink', 'type']) == []
       - route.to is defined
-      - route.via is defined
+      - route.via is defined or route.type is defined
       - route.to == "default" or route.to | ansible.utils.ipaddr('net') is not false
-      - route.via | ansible.utils.ipaddr('address') is not false
-    msg: "'to' and 'via' fields are required and must be defined, 'to' must be either 'default' or a valid IPv4 or IPv6 destination, and 'via' must contain a valid IPv4 or IPv6 address"
+      - route.via is not defined or route.via | ansible.utils.ipaddr('address') is not false
+    msg: "'to' and either 'via' or 'type' are required, 'to' must be either 'default' or a valid IPv4 or IPv6 destination, and 'via' must contain a valid IPv4 or IPv6 address"
   loop: "{{ interface.route }}"
+  loop_control:
+    loop_var: route
+    label: "ROUTE"
+  when: interface.route is defined
+
+- name: "Verify interface.route without gateway ..."
+  assert:
+    that:
+      - route.type in [ 'unreachable', 'blackhole', 'prohibit' ]
+      - route.via is not defined
+      - route.onlink is not defined
+      - route.to != "default"
+      - route.to | ansible.utils.ipaddr('net') is string
+    msg: "'type' must be one of unreachable, blackhole, prohibit, takes no 'via' and no 'onlink', and 'to' must be a prefix, not 'default'"
+  loop: "{{ interface.route | selectattr('type', 'defined') | list }}"
   loop_control:
     loop_var: route
     label: "ROUTE"
@@ -203,7 +218,7 @@
       - (route.to | ansible.utils.ipv6 is not false)
         == (route.via | ansible.utils.ipv6 is not false)
     msg: "'to' and 'via' must be of the same address family - an IPv6 'via' requires an IPv6 'to' (or 'default', which takes the family of 'via')"
-  loop: "{{ interface.route | rejectattr('to', 'equalto', 'default') | list }}"
+  loop: "{{ interface.route | rejectattr('to', 'equalto', 'default') | selectattr('via', 'defined') | list }}"
   loop_control:
     loop_var: route
     label: "ROUTE"
