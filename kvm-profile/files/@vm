@@ -281,18 +281,20 @@ ipcolor() {
   if [[ ${ip} == *:* ]]; then
     case "${ip}" in
       ::1|fe[89ab]*:*) return 1 ;;
-      [23]*) printf '1;31' ;;
-      *) printf '36' ;;
+      [23]*) printf '1;35' ;;
+      *) printf '1;36' ;;
     esac
     return 0
   fi
   within "${ip}" 192.168.0.0/16 172.16.0.0/12 127.0.0.0/8 254.254.254.254/32 100.100.100.100/32 && return 1
-  if ! within "${ip}" 100.64.0.0/10 198.18.0.0/22 198.18.64.0/18 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 240.0.0.0/4; then
+  if within "${ip}" 198.18.0.0/15; then
     printf '1;31'
-  elif within "${ip}" 198.18.0.0/22 198.18.64.0/18 240.0.0.0/4; then
+  elif within "${ip}" 240.0.0.0/4; then
     printf '33'
+  elif within "${ip}" 100.64.0.0/10 10.0.0.0/8; then
+    printf '1;36'
   else
-    printf '36'
+    printf '31'
   fi
 }
 
@@ -559,7 +561,7 @@ cmdlist() {
     [[ -n ${name:-} ]] || continue
     s="$(state "${name}")"
     case "${s}" in
-      running) hs="$(esc '1;33')running" ;;
+      running) hs="$(esc 33)running" ;;
       paused) hs="$(esc 36)paused" ;;
       "in shutdown") hs="$(esc 31)stopping" ;;
       "shut off") hs="$(esc 31)stopped" ;;
@@ -569,7 +571,7 @@ cmdlist() {
       *) hs="unknown" ;;
     esac
     case "${s}" in
-      running) (( lock == 0 )) && color='1;32' || color=32 ;;
+      running) color=32 ;;
       "shut off"|"in shutdown") color=31 ;;
       paused) color=33 ;;
       *) color=36 ;;
