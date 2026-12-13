@@ -220,6 +220,11 @@
     name: wyga/plotka
   when: host.setup.plotka is defined
 
+- name: "Configure bird Service ..."
+  include_role:
+    name: wyga/bird
+  when: host.setup.bird is defined
+
 - name: "Configure wrak ..."
   include_role:
     name: wyga/wrak

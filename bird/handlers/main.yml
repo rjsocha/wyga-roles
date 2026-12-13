@@ -1,0 +1,5 @@
+---
+- name: bird-reload
+  systemd:
+    name: bird
+    state: reloaded

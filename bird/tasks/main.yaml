@@ -1,0 +1,4 @@
+---
+- name: "Bird Setup ..."
+  include_tasks: bird.yaml
+  when: host.setup.bird is defined

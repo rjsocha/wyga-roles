@@ -1,0 +1,123 @@
+---
+- name: "Bird / Verify configuration ..."
+  assert:
+    that:
+      - host.setup.bird.as | int > 0
+      - host.setup.bird.id | ansible.utils.ipv4('address') is not false
+      - host.setup.bird.prefix | default({}) is mapping
+      - host.setup.bird.peer | default([]) | type_debug == 'list'
+      - host.setup.bird.direct | default([]) | type_debug == 'list'
+      - host.setup.bird.bfd | default([]) | type_debug == 'list'
+    fail_msg: "setup.bird: 'as' and 'id' are required, 'prefix' is a map of prefix lists, 'peer', 'direct' and 'bfd' are lists"
+    quiet: true
+
+- name: "Bird / Verify prefix sets ..."
+  assert:
+    that:
+      - prefix_set.key is match('^[a-z][a-z0-9_]*$')
+      - prefix_set.value | type_debug == 'list'
+      - prefix_set.value | length > 0
+      - prefix_set.value | map('regex_replace', '([+-]|\\{[0-9]+,[0-9]+\\})$', '') | select('search', '/') | map('ansible.utils.ipv4') | select | list | length == prefix_set.value | length
+    fail_msg: "setup.bird.prefix.{{ prefix_set.key }}: a non-empty list of IPv4 prefixes, optionally ending with +, - or {a,b}"
+    quiet: true
+  loop: "{{ host.setup.bird.prefix | default({}) | dict2items }}"
+  loop_control:
+    loop_var: prefix_set
+    label: "{{ prefix_set.key }}"
+
+- name: "Bird / Verify peers ..."
+  assert:
+    that:
+      - peer.keys() | difference(['name', 'ip', 'as', 'local', 'import', 'export', 'auth', 'bfd']) == []
+      - peer.name is match('^[A-Za-z][A-Za-z0-9_]*$')
+      - peer.ip | ansible.utils.ipv4('address') is not false
+      - peer.local is not defined or peer.local | ansible.utils.ipv4('address') is not false
+      - peer.as is not defined or peer.as | int > 0
+      - peer.auth is not defined or confidential.bird.password[peer.auth] is defined
+    fail_msg: "setup.bird.peer {{ peer.name | default('?') }}: name and ip are required, auth names a password in confidential.bird.password"
+    quiet: true
+  loop: "{{ host.setup.bird.peer | default([]) }}"
+  loop_control:
+    loop_var: peer
+    label: "{{ peer.name | default('?') }}"
+
+- name: "Bird / Verify peer import and export ..."
+  assert:
+    that:
+      - (spec is string and spec in ['all', 'none'])
+        or (spec is sequence and spec is not string and spec is not mapping and spec | difference(sets) == [])
+        or (spec is mapping
+            and spec.keys() | difference(['accept', 'reject', 'community', 'prepend', 'local_pref']) == []
+            and (spec.accept | default('all') in ['all', 'none'] or (spec.accept is sequence and spec.accept is not string and spec.accept | difference(sets) == []))
+            and spec.reject | default({}) is mapping
+            and spec.reject | default({}) | list | difference(['prefix', 'community']) == []
+            and spec.reject.prefix | default([]) | difference(sets) == []
+            and communities | map('join', ',') | select('match', '^[0-9]+,[0-9]+$') | list | length == communities | length
+            and spec.prepend | default(0) | string is match('^[0-9]+$')
+            and spec.local_pref | default(0) | string is match('^[0-9]+$'))
+    fail_msg: "setup.bird.peer {{ peer_dir[0].name }}.{{ peer_dir[1] }}: all, none, a list of prefix sets, or a map of accept, reject (prefix, community), community, prepend, local_pref"
+    quiet: true
+  loop: "{{ host.setup.bird.peer | default([]) | product(['import', 'export']) | list }}"
+  loop_control:
+    loop_var: peer_dir
+    label: "{{ peer_dir[0].name }}.{{ peer_dir[1] }}"
+  vars:
+    spec: "{{ peer_dir[0][peer_dir[1]] | default('none') }}"
+    sets: "{{ host.setup.bird.prefix | default({}) | list }}"
+    communities: "{{ (spec.community | default([]) + (spec.reject | default({})).community | default([])) if spec is mapping else [] }}"
+
+- name: "Bird / Verify kernel ..."
+  assert:
+    that:
+      - host.setup.bird.kernel | default({}) is mapping
+      - host.setup.bird.kernel | default({}) | list | difference(['learn']) == []
+      - host.setup.bird.kernel.learn | default('none') in ['none', 'static']
+    fail_msg: "setup.bird.kernel.learn: none or static"
+    quiet: true
+
+- name: "Bird / Verify unique peer names ..."
+  assert:
+    that:
+      - host.setup.bird.peer | default([]) | map(attribute='name') | unique | length == host.setup.bird.peer | default([]) | length
+    fail_msg: "setup.bird.peer: names must be unique"
+    quiet: true
+
+- name: "Bird / Install ..."
+  include_role:
+    name: wyga/install-packages
+  vars:
+    packages:
+      - bird2
+
+- name: "Bird / Configuration ..."
+  template:
+    src: "bird/bird.conf"
+    dest: "/etc/bird/bird.conf"
+    group: bird
+    owner: root
+    mode: 0640
+    validate: "bird -p -c %s"
+  no_log: true
+  notify: bird-reload
+
+- name: "Bird / Find unmanaged files ..."
+  find:
+    paths: /etc/bird
+    file_type: any
+    hidden: true
+  register: bird_files
+
+- name: "Bird / Remove unmanaged files ..."
+  file:
+    path: "{{ bird_file.path }}"
+    state: absent
+  loop: "{{ bird_files.files | rejectattr('path', 'in', ['/etc/bird/bird.conf', '/etc/bird/envvars']) | list }}"
+  loop_control:
+    loop_var: bird_file
+    label: "{{ bird_file.path }}"
+
+- name: "Bird / Enable and start service ..."
+  systemd:
+    name: bird
+    enabled: true
+    state: started
