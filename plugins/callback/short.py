@@ -25,6 +25,20 @@ class CallbackModule(DefaultCallbackModule):
     CALLBACK_TYPE = 'stdout'
     CALLBACK_NAME = 'short'
 
+    def __init__(self):
+        super().__init__()
+        self._task_names = {}
+
+    def _task_start(self, task, prefix=None):
+        super()._task_start(task, prefix=prefix)
+        if self._last_task_name is not None:
+            self._task_names[task._uuid] = self._last_task_name
+
+    def _print_task_banner(self, task):
+        if task._uuid in self._task_names:
+            self._last_task_name = self._task_names[task._uuid]
+        super()._print_task_banner(task)
+
     def v2_runner_on_ok(self, result):
         if isinstance(result.task, TaskInclude) and not self.get_option('display_included_hosts'):
             return
