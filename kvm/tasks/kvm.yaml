@@ -78,3 +78,35 @@
     group: root
     owner: root
     mode: 0600
+
+- name: "KVM / NDP proxy ..."
+  block:
+    - name: "KVM / NDP proxy configuration check ..."
+      assert:
+        that:
+          - host.setup.kvm.network.ip6.ndproxy is string
+          - host.setup.kvm.network.ip6.subnet is defined
+        msg: "'ndproxy' must be an interface name and requires 'ip6.subnet' ..."
+
+    - name: "KVM / Install ndppd ..."
+      include_role:
+        name: wyga/install-packages
+      vars:
+        packages:
+          - ndppd
+
+    - name: "KVM / Configure ndppd ..."
+      template:
+        src: "ndppd/ndppd.conf"
+        dest: "/etc/ndppd.conf"
+        group: root
+        owner: root
+        mode: 0644
+      register: ndppd_config
+
+    - name: "KVM / Enable and start ndppd ..."
+      systemd:
+        name: ndppd
+        enabled: true
+        state: "{{ 'restarted' if ndppd_config.changed else 'started' }}"
+  when: host.setup.kvm.network.ip6.ndproxy is defined

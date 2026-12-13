@@ -12,6 +12,9 @@
 {% set vm_gw = host.setup.kvm.network.gateway if host.setup.kvm.network.gateway is defined else vm_subnet | ansible.utils.ipaddr('1') | ansible.utils.ipaddr('address') %}
 {% set vm_dhcp_start = host.setup.kvm.network.dhcp.range | first if host.setup.kvm.network.dhcp.range is defined else vm_subnet | ansible.utils.ipaddr('256') | ansible.utils.ipaddr('address') %}
 {% set vm_dhcp_end = host.setup.kvm.network.dhcp.range | last if host.setup.kvm.network.dhcp.range is defined else vm_subnet | ansible.utils.ipaddr('last_usable') | ansible.utils.ipaddr('address') %}
+{% set vm_ip6 = host.setup.kvm.network.ip6 | default({}) %}
+{% set vm_subnet6 = vm_ip6.subnet | default('') %}
+{% set vm_gw6 = vm_ip6.gateway if vm_ip6.gateway is defined else (vm_subnet6 | ansible.utils.ipaddr('1') | ansible.utils.ipaddr('address') if vm_subnet6 else '') %}
 <network xmlns:dnsmasq='http://libvirt.org/schemas/network/dnsmasq/1.0'>
   <name>default</name>
   <forward mode='open'/>
@@ -27,11 +30,20 @@
 {% endif %}
     </dhcp>
   </ip>
+{% if vm_subnet6 %}
+  <ip family='ipv6' address='{{ vm_gw6 }}' prefix='{{ vm_subnet6 | ansible.utils.ipaddr('prefix') }}'/>
+{% endif %}
   <dnsmasq:options>
     <dnsmasq:option value="no-hosts"/>
 {% if host.setup.kvm.network.dhcp.rapid | default(true) %}
     <dnsmasq:option value="dhcp-rapid-commit"/>
     <dnsmasq:option value="no-ping"/>
+{% endif %}
+{% if vm_subnet6 and vm_ip6.slaac | default('') == 'deprecated' %}
+    <dnsmasq:option value="dhcp-range={{ vm_subnet6 | ansible.utils.ipaddr('network') }},ra-only,{{ vm_subnet6 | ansible.utils.ipaddr('prefix') }},deprecated"/>
+{% endif %}
+{% if vm_subnet6 and not vm_ip6.rdnss | default(true) %}
+    <dnsmasq:option value="dhcp-option=option6:dns-server"/>
 {% endif %}
   </dnsmasq:options>
 {% if host.setup.kvm.network.dns is defined %}
