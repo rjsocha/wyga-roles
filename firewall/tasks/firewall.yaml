@@ -177,6 +177,28 @@
     stdin: "{{ firewall_rendered_rules }}"
   changed_when: rulesV4.changed
 
+- name: "Firewall / Look for site IPv6 rules ..."
+  set_fact:
+    firewall_rules_v6_site: "{{ playbook_dir }}/site/{{ host_policy_site | default('-') }}/firewall/host/{{ host.hostname | default(inventory_hostname) }}/rules.v6"
+
+- name: "Firewall / IPv6 rules from site ..."
+  block:
+    - name: "Firewall / Install IPv6 rules (persistent) ..."
+      copy:
+        src: "{{ firewall_rules_v6_site }}"
+        dest: "/etc/iptables/rules.v6"
+        group: root
+        owner: root
+        mode: 0640
+        validate: "ip6tables-restore --test %s"
+      register: rulesV6
+
+    - name: "Firewall / Apply IPv6 rules ..."
+      command:
+        cmd: ip6tables-restore /etc/iptables/rules.v6
+      when: rulesV6.changed and not firewall_restart
+  when: firewall_rules_v6_site is file
+
 - name: "Firewall / Restart netfilter-persistent service ..."
   systemd:
     name: netfilter-persistent
