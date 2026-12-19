@@ -29,7 +29,6 @@ require:
   - gir1.2-spiceclientgtk-3.0
   - task-desktop
   - gnome-tweaks
-  - gnome-session-xsession
   - gnome-shell-extension-appindicator
   - gnome-shell-extension-dash-to-panel
   - gnome-shell-extension-manager
@@ -38,7 +37,6 @@ require:
   - mesa-vdpau-drivers
   - mesa-vulkan-drivers
   - va-driver-all
-  - vdpau-driver-all
   - vlc
   - nautilus-extension-gnome-terminal
   - nano
@@ -91,7 +89,7 @@ require:
   - glib-networking
   - gsettings-desktop-schemas
   - baobab
-  - evince
+  - papers
   - gnome-calculator
   - gnome-connections
   - gnome-terminal

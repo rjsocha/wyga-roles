@@ -1,7 +1,6 @@
 require:
   - dmi-spark
   - btrfs-progs
-  - xfsprogs
   - iptables-persistent
   - tcpdump
 repository:

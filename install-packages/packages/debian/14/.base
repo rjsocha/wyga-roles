@@ -42,7 +42,7 @@ require:
   - openssl
   - pciutils
   - perl
-  - perl-modules-5.42
+  - perl-modules-5.44
   - psmisc
   - python3-apt
   - python-apt-common
