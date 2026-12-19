@@ -1,0 +1,11 @@
+#jinja2: trim_blocks: True, lstrip_blocks: True
+# Managed by host-policy: setup.ssh.client
+{% if ssh_client_canonical | length > 0 %}
+CanonicalizeHostname yes
+CanonicalDomains {{ ssh_client_canonical | join(' ') }}
+{% endif %}
+{% for alias in ssh_client_alias %}
+
+Match final host {{ alias.match | join(',') }}
+    HostKeyAlias {{ alias.name }}
+{% endfor %}

@@ -50,6 +50,9 @@
   set_fact:
     wyga_ssh_files: "{{ wyga_ssh_files + [ 'ssh_config' ] }}"
 
+- name: "SSH client ..."
+  include_tasks: "subtask/client.yaml"
+
 - name: "GitLab integration ..."
   include_tasks: "subtask/integration/gitlab.yaml"
   when: host.setup.ssh.integration.gitlab is defined

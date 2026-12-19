@@ -1,0 +1,42 @@
+---
+# setup.ssh.client: system wide ssh client configuration.
+#   alias:     list of {name, match}; a host matching any pattern of match
+#              is checked against the host certificate as name (HostKeyAlias)
+#   canonical: list of domains a short host name is completed with
+#              (CanonicalizeHostname, CanonicalDomains), so that it can
+#              match a pattern of alias
+- name: "SSH client configuration ..."
+  set_fact:
+    ssh_client_alias: "{{ host.setup.ssh.client.alias | default([], true) }}"
+    ssh_client_canonical: "{{ host.setup.ssh.client.canonical | default([], true) }}"
+
+- name: "Verify SSH client configuration ..."
+  assert:
+    that:
+      - ssh_client_alias is sequence and ssh_client_alias is not string and ssh_client_alias is not mapping
+      - ssh_client_alias | rejectattr('name', 'defined') | list | length == 0
+      - ssh_client_alias | rejectattr('match', 'defined') | list | length == 0
+      - ssh_client_alias | map(attribute='name') | reject('match', '^[A-Za-z0-9][A-Za-z0-9._:-]*$') | list | length == 0
+      - ssh_client_alias | map(attribute='match') | reject('sequence') | list | length == 0
+      - ssh_client_alias | map(attribute='match') | select('string') | list | length == 0
+      - ssh_client_alias | map(attribute='match') | map('length') | select('equalto', 0) | list | length == 0
+      - ssh_client_alias | map(attribute='match') | flatten | reject('match', '^[A-Za-z0-9.*?:_-]+$') | list | length == 0
+      - ssh_client_canonical is sequence and ssh_client_canonical is not string and ssh_client_canonical is not mapping
+      - ssh_client_canonical | reject('match', '^[A-Za-z0-9][A-Za-z0-9.-]*$') | list | length == 0
+    fail_msg: "setup.ssh.client: alias is a list of {name, match: [patterns]}, canonical a list of domains; no spaces or commas"
+    quiet: true
+
+- name: "Configure /etc/ssh/ssh_config.d/30-client.conf ..."
+  template:
+    src: "ssh/client"
+    dest: "/etc/ssh/ssh_config.d/30-client.conf"
+    owner: root
+    group: root
+    mode: "0644"
+    validate: "ssh -G -F %s validate.invalid"
+  when: ssh_client_alias | length > 0 or ssh_client_canonical | length > 0
+
+- name: "Mark /etc/ssh/ssh_config.d/30-client.conf as managed ..."
+  set_fact:
+    wyga_ssh_files: "{{ wyga_ssh_files + [ 'ssh_config.d/30-client.conf' ] }}"
+  when: ssh_client_alias | length > 0 or ssh_client_canonical | length > 0
