@@ -291,7 +291,7 @@ ipcolor() {
     printf '1;31'
   elif within "${ip}" 240.0.0.0/4; then
     printf '33'
-  elif within "${ip}" 100.64.0.0/10 10.0.0.0/8; then
+  elif within "${ip}" 100.64.0.0/10 10.0.0.0/8 25.200.0.0/18; then
     printf '1;36'
   else
     printf '31'
