@@ -171,6 +171,27 @@
     msg: "Unable to continue, check interface configuration ..."
   when: interface.method == 'static' and interface.gw is defined
 
+- name: "Verify interface.tunnel ..."
+  assert:
+    that:
+      - interface.tunnel | type_debug == 'list'
+      - interface.tunnel | select('string') | list | length == interface.tunnel | length
+      - interface.tunnel | difference(host.network.tunnel | default([]) | map(attribute='name') | list) == []
+    msg: "Unable to continue, interface.tunnel must list tunnels defined in network.tunnel ..."
+  when: interface.tunnel is defined
+
+- name: "Verify interface.advertise ..."
+  assert:
+    that:
+      - interface.advertise is mapping
+      - interface.advertise.keys() | difference(['prefix', 'preferred']) == []
+      - interface.advertise.prefix is defined
+      - interface.advertise.prefix | type_debug == 'list'
+      - interface.advertise.prefix | map('ansible.utils.ipv6', 'net') | select | list | length == interface.advertise.prefix | length
+      - interface.advertise.preferred | default(0) | string is regex('^[0-9]+$')
+    msg: "Unable to continue, interface.advertise needs prefix (list of IPv6 networks) and optional preferred (seconds) ..."
+  when: interface.advertise is defined
+
 - name: "Verify interface.route type ..."
   assert:
     that:
@@ -181,12 +202,13 @@
 - name: "Verify interface.route ..."
   assert:
     that:
-      - route.keys() | difference(['to', 'via', 'onlink', 'type']) == []
+      - route.keys() | difference(['to', 'via', 'onlink', 'type', 'metric']) == []
       - route.to is defined
       - route.via is defined or route.type is defined
       - route.to == "default" or route.to | ansible.utils.ipaddr('net') is not false
       - route.via is not defined or route.via | ansible.utils.ipaddr('address') is not false
-    msg: "'to' and either 'via' or 'type' are required, 'to' must be either 'default' or a valid IPv4 or IPv6 destination, and 'via' must contain a valid IPv4 or IPv6 address"
+      - route.metric | default(0) | string is regex('^[0-9]+$')
+    msg: "'to' and either 'via' or 'type' are required, 'to' must be either 'default' or a valid IPv4 or IPv6 destination, 'via' must contain a valid IPv4 or IPv6 address, 'metric' a number"
   loop: "{{ interface.route }}"
   loop_control:
     loop_var: route
@@ -223,3 +245,18 @@
     loop_var: route
     label: "ROUTE"
   when: interface.route is defined
+
+- name: "Verify configuration for interface.activation ..."
+  assert:
+    that:
+      - interface.activation in [ 'up', 'always-up', 'manual', 'always-down', 'down', 'bound' ]
+    msg: "Unable to continue, activation must be one of up, always-up, manual, always-down, down, bound ..."
+  when: interface.activation is defined
+
+- name: "Verify configuration for interface.link.mac ..."
+  assert:
+    that:
+      - interface.link.mac is string
+      - interface.link.mac is regex('(?i)^([0-9a-f]{2}:){5}[0-9a-f]{2}$')
+    msg: "Unable to continue, link.mac must be a quoted MAC address ..."
+  when: interface.link.mac is defined

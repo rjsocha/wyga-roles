@@ -1,0 +1,17 @@
+---
+- name: "systemd-networkd / vlan / verify configuration ..."
+  assert:
+    that:
+      - vlan_entry.name is defined
+      - vlan_entry.name is string
+      - vlan_entry.name is regex('^[a-zA-Z0-9@.+_-]{1,15}$')
+      - vlan_entry.id is defined
+      - vlan_entry.id | string is regex('^[0-9]+$')
+      - vlan_entry.id | int >= 1
+      - vlan_entry.id | int <= 4094
+      - vlan_entry.trunk is defined
+      - vlan_entry.trunk is string
+      - >
+        vlan_entry.trunk is regex('(?i)^([a-f0-9]{2}:){5}[a-f0-9]{2}$')
+        or vlan_entry.trunk is regex('^[a-zA-Z0-9@.+_-]{1,15}$')
+    msg: "Unable to continue, check vlan configuration for {{ vlan_entry.name | default('UNKNOWN') }} ..."

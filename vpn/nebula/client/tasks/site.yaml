@@ -1,0 +1,88 @@
+---
+- name: "nebula client / {{ nebula_site.name | default('UNKNOWN') }} / Site ..."
+  set_fact:
+    nebula_client_site: "{{ nebula_site.name }}"
+
+- name: "nebula client / {{ nebula_client_site }} / Verify site ..."
+  assert:
+    that:
+      - nebula_site.name is string
+      - nebula_site.name is regex('^[a-z0-9][a-z0-9_-]*$')
+      - nebula_site.ca is string
+      - nebula_site.crt is string
+      - nebula_site.key is string
+      - nebula_site.tun is string
+      - nebula_site.lighthouse is mapping
+      - nebula_site.lighthouse | length > 0
+      - nebula_site.route | default([]) is sequence
+      - nebula_site.dns is not defined
+      - nebula_site.offloads | default(true) is boolean
+    fail_msg: "setup.vpn.client.nebula: every site needs name, ca, crt, key (a path in confidential), tun and lighthouse; DNS of a site belongs to network.interface (use: dns/<tun>/<domain>) ..."
+    quiet: true
+
+- name: "nebula client / {{ nebula_client_site }} / Private key ..."
+  set_fact:
+    nebula_client_key: "{{ confidential | default({}) | ansible.utils.get_path(nebula_site.key) | default('', true) }}"
+  no_log: true
+
+- name: "nebula client / {{ nebula_client_site }} / Verify private key ..."
+  assert:
+    that:
+      - nebula_client_key is string
+      - nebula_client_key | length > 0
+    fail_msg: "confidential.{{ nebula_site.key }} (the private key of {{ nebula_client_site }}) is missing ..."
+    quiet: true
+
+- name: "nebula client / {{ nebula_client_site }} / Directory ..."
+  file:
+    path: "/etc/site/vpn/{{ nebula_client_site }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: "nebula client / {{ nebula_client_site }} / Identity ..."
+  copy:
+    content: "{{ nebula_identity.content | trim }}\n"
+    dest: "/etc/site/vpn/{{ nebula_client_site }}/{{ nebula_identity.file }}"
+    owner: root
+    group: root
+    mode: "{{ nebula_identity.mode }}"
+  loop:
+    - { file: host.crt, mode: "0644", content: "{{ nebula_site.crt }}" }
+    - { file: host.key, mode: "0600", content: "{{ nebula_client_key }}" }
+  loop_control:
+    loop_var: nebula_identity
+    label: "{{ nebula_identity.file }}"
+  register: nebula_client_identity
+  no_log: true
+
+- name: "nebula client / {{ nebula_client_site }} / config.yaml ..."
+  template:
+    src: config.yaml
+    dest: "/etc/site/vpn/{{ nebula_client_site }}/config.yaml"
+    owner: root
+    group: root
+    mode: "0600"
+  register: nebula_client_config
+
+- name: "nebula client / {{ nebula_client_site }} / Service ..."
+  systemd:
+    name: "{{ nebula_unit }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop:
+    - nebula-vpn.service
+    - "nebula-vpn@{{ nebula_client_site }}.service"
+  loop_control:
+    loop_var: nebula_unit
+  when: not ansible_check_mode
+
+- name: "nebula client / {{ nebula_client_site }} / Restart ..."
+  systemd:
+    name: "nebula-vpn@{{ nebula_client_site }}.service"
+    state: restarted
+  when:
+    - not ansible_check_mode
+    - nebula_client_identity.changed or nebula_client_config.changed

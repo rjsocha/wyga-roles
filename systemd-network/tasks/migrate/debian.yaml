@@ -12,6 +12,7 @@
       - python3-pygments
       - python3-rich
       - dhcpcd-base
+      - vlan
     state: absent
     autoremove: yes
     purge: yes

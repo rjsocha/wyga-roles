@@ -1,0 +1,4 @@
+#jinja2: trim_blocks: True, lstrip_blocks: True
+{% for entry in dnsmasq.hosts %}
+{{ entry.ip }} {{ entry.name if entry.name is string else entry.name | join(' ') }}
+{% endfor %}

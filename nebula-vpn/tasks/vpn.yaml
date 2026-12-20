@@ -3,7 +3,7 @@
     that:
       - vpn_entry.name is defined
       - vpn_entry.ip is defined
-  loop: "{{ host.setup.vpn }}"
+  loop: "{{ nebula_server_entries }}"
   loop_control:
     loop_var: vpn_entry
     label: "{{ vpn_entry.name if vpn_entry.name is defined else 'MISSING' }}"
@@ -21,7 +21,7 @@
 
 - name: "Setup VPN instance ..."
   include_tasks: "nebula.yaml"
-  loop: "{{ host.setup.vpn }}"
+  loop: "{{ nebula_server_entries }}"
   loop_control:
     loop_var: vpn_entry
     label: "{{ vpn_entry.name }}"

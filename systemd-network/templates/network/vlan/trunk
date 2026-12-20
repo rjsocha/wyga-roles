@@ -1,0 +1,18 @@
+#jinja2: trim_blocks: True, lstrip_blocks: True
+[Match]
+{% if is_mac %}
+PermanentMACAddress={{ trunk | upper }}
+{% else %}
+Name={{ trunk }}
+{% endif %}
+
+[Network]
+LinkLocalAddressing=no
+IPv6AcceptRA=no
+IPv6SendRA=no
+LLDP=no
+EmitLLDP=no
+LLMNR=no
+{% for vlan in trunk_vlans %}
+VLAN={{ vlan.name }}
+{% endfor %}

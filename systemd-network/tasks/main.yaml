@@ -4,4 +4,6 @@
   when: >
         host.network.link is defined
         or host.network.bridge is defined
+        or host.network.vlan is defined
+        or host.network.tunnel is defined
         or host.network.interface is defined

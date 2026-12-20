@@ -1,0 +1,12 @@
+---
+- name: dnsmasq-restart
+  systemd:
+    name: dnsmasq
+    state: restarted
+  when: not ansible_check_mode
+
+- name: dnsmasq-reload
+  systemd:
+    name: dnsmasq
+    state: reloaded
+  when: not ansible_check_mode

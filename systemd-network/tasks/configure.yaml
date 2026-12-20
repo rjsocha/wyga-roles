@@ -21,6 +21,68 @@
         loop_var: link_entry
   when: host.network.link is defined
 
+- name: "VLAN ..."
+  block:
+    - name: "Verify vlan configuration ..."
+      include_tasks: "vlan/verify.yaml"
+      loop: "{{ host.network.vlan }}"
+      loop_control:
+        label: "{{ vlan_entry.name | default('UNKNOWN') }}"
+        loop_var: vlan_entry
+
+    - name: "Verify vlan names are unique ..."
+      assert:
+        that:
+          - host.network.vlan | map(attribute='name') | unique | length == host.network.vlan | length
+        msg: "Unable to continue, duplicated vlan name ..."
+
+    - name: "Verify vlan ids are unique per trunk ..."
+      assert:
+        that:
+          - >
+            host.network.vlan | map(attribute='trunk') | map('lower')
+            | zip(host.network.vlan | map(attribute='id') | map('int'))
+            | map('join', '/') | unique | length == host.network.vlan | length
+        msg: "Unable to continue, duplicated vlan id on a trunk ..."
+
+    - name: "Configure vlans ..."
+      include_tasks: "vlan/configure.yaml"
+      loop: "{{ host.network.vlan }}"
+      loop_control:
+        label: "{{ vlan_entry.name }}"
+        loop_var: vlan_entry
+
+    - name: "Configure trunks ..."
+      include_tasks: "vlan/trunk.yaml"
+      loop: "{{ host.network.vlan | map(attribute='trunk') | unique(case_sensitive=false) | list }}"
+      loop_control:
+        label: "{{ trunk }}"
+        loop_var: trunk
+  when: host.network.vlan is defined
+
+- name: "Tunnel ..."
+  block:
+    - name: "Verify tunnel configuration ..."
+      include_tasks: "tunnel/verify.yaml"
+      loop: "{{ host.network.tunnel }}"
+      loop_control:
+        label: "{{ tunnel_entry.name | default('UNKNOWN') }}"
+        loop_var: tunnel_entry
+
+    - name: "Verify tunnel names are unique ..."
+      assert:
+        that:
+          - host.network.tunnel | map(attribute='name') | unique | length == host.network.tunnel | length
+        msg: "Unable to continue, duplicated tunnel name ..."
+
+    - name: "Configure tunnels ..."
+      include_tasks: "tunnel/configure.yaml"
+      loop: "{{ host.network.tunnel }}"
+      loop_control:
+        label: "{{ tunnel_entry.name }}"
+        loop_var: tunnel_entry
+  when: host.network.tunnel is defined
+
 - name: "Bridge ..."
   block:
     - name: "Verify bridges configuration ..."

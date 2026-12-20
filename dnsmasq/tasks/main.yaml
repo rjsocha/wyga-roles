@@ -1,0 +1,330 @@
+---
+- name: "dnsmasq / Configuration ..."
+  set_fact:
+    dnsmasq: "{{ host.setup.router.dnsmasq }}"
+    dnsmasq_dir: /etc/dnsmasq.d
+    dnsmasq_conf: host-policy.conf
+    dnsmasq_hostsdir: /etc/dnsmasq.hosts.d
+    dnsmasq_dhcpdir: /etc/dnsmasq.dhcp.d
+    dnsmasq_file: host-policy
+
+- name: "dnsmasq / Cast listen as list ..."
+  set_fact:
+    dnsmasq: "{{ dnsmasq | combine({'listen': [ dnsmasq.listen ]}) }}"
+  when: dnsmasq.listen is string
+
+- name: "dnsmasq / Cast include as list ..."
+  set_fact:
+    dnsmasq: "{{ dnsmasq | combine({'include': [ dnsmasq.include ]}) }}"
+  when: dnsmasq.include is string
+
+- name: "dnsmasq / Verify include ..."
+  assert:
+    that:
+      - dnsmasq.include is sequence
+      - include is string
+      - include is regex('^site/[^/]+/dnsmasq/[^/]+\\.yaml$')
+      - (playbook_dir ~ '/' ~ include) is file
+    fail_msg: "setup.router.dnsmasq.include: every entry must be an existing file site/<site>/dnsmasq/<name>.yaml ..."
+    quiet: true
+  loop: "{{ dnsmasq.include | default([]) }}"
+  loop_control:
+    loop_var: include
+    label: "{{ include }}"
+
+- name: "dnsmasq / Load include ..."
+  set_fact:
+    dnsmasq_include: "{{ lookup('file', playbook_dir ~ '/' ~ include) | from_yaml }}"
+  loop: "{{ dnsmasq.include | default([]) }}"
+  loop_control:
+    loop_var: include
+    label: "{{ include }}"
+  register: dnsmasq_include_loaded
+
+- name: "dnsmasq / Verify included files ..."
+  assert:
+    that:
+      - loaded.ansible_facts.dnsmasq_include is mapping
+      - loaded.ansible_facts.dnsmasq_include.keys() | difference(['hosts', 'record', 'ptr', 'dhcp', 'reverse', 'local']) | length == 0
+      - loaded.ansible_facts.dnsmasq_include.hosts | default([]) is sequence
+      - loaded.ansible_facts.dnsmasq_include.record | default([]) is sequence
+      - loaded.ansible_facts.dnsmasq_include.ptr | default([]) is sequence
+      - loaded.ansible_facts.dnsmasq_include.dhcp | default({}) is mapping
+      - loaded.ansible_facts.dnsmasq_include.dhcp | default({}) | list | difference(['host']) | length == 0
+      - loaded.ansible_facts.dnsmasq_include.dhcp.host | default([]) is sequence
+      - loaded.ansible_facts.dnsmasq_include.reverse | default({}) is mapping
+      - loaded.ansible_facts.dnsmasq_include.local | default({}) is mapping
+    fail_msg: "{{ loaded.include }}: only hosts, record and ptr lists, dhcp.host and the reverse and local maps are allowed ..."
+    quiet: true
+  loop: "{{ dnsmasq_include_loaded.results | default([]) }}"
+  loop_control:
+    loop_var: loaded
+    label: "{{ loaded.include }}"
+
+- name: "dnsmasq / Merge include ..."
+  set_fact:
+    dnsmasq: >-
+      {{ dnsmasq | combine({
+           'hosts': dnsmasq_include_loaded.results | map(attribute='ansible_facts.dnsmasq_include.hosts', default=[]) | flatten(levels=1) + dnsmasq.hosts | default([]),
+           'record': dnsmasq_include_loaded.results | map(attribute='ansible_facts.dnsmasq_include.record', default=[]) | flatten(levels=1) + dnsmasq.record | default([]),
+           'ptr': dnsmasq_include_loaded.results | map(attribute='ansible_facts.dnsmasq_include.ptr', default=[]) | flatten(levels=1) + dnsmasq.ptr | default([]),
+           'reverse': (dnsmasq_include_loaded.results | map(attribute='ansible_facts.dnsmasq_include.reverse', default={}) | list + [dnsmasq.reverse | default({})]) | combine,
+           'local': (dnsmasq_include_loaded.results | map(attribute='ansible_facts.dnsmasq_include.local', default={}) | list + [dnsmasq.local | default({})]) | combine
+         }) }}
+  when: dnsmasq.include | default([]) | length > 0
+
+- name: "dnsmasq / Merge include DHCP reservations ..."
+  set_fact:
+    dnsmasq: >-
+      {{ dnsmasq | combine({'dhcp': dnsmasq.dhcp | combine({
+           'host': dnsmasq_include_loaded.results | map(attribute='ansible_facts.dnsmasq_include.dhcp', default={}) | map(attribute='host', default=[]) | flatten(levels=1) + dnsmasq.dhcp.host | default([])
+         })}) }}
+  when: dnsmasq.include | default([]) | length > 0 and dnsmasq.dhcp is defined
+
+- name: "dnsmasq / Verify configuration ..."
+  assert:
+    that:
+      - dnsmasq.listen is defined
+      - dnsmasq.listen | length > 0
+      - dnsmasq.listen | map('ansible.utils.ipaddr') | select | list | length == dnsmasq.listen | length
+      - dnsmasq.server | default([]) is sequence
+      - dnsmasq.local | default({}) is mapping
+      - dnsmasq.record | default([]) is sequence
+      - dnsmasq.ptr | default([]) is sequence
+      - dnsmasq.reverse | default({}) is mapping
+      - dnsmasq.cache.negative | default(false) is boolean
+      - dnsmasq.cache.ttl.max | default(1) | string is regex('^[0-9]+$')
+    fail_msg: "setup.router.dnsmasq: listen must be a list of IP addresses; server a list, local a map, record and ptr lists ..."
+    quiet: true
+
+- name: "dnsmasq / Verify records ..."
+  assert:
+    that:
+      - record.name is defined
+      - record.ip is defined
+      - (record.ip | ansible.utils.ipaddr) is not false
+    fail_msg: "setup.router.dnsmasq.record: every entry needs name and ip ..."
+    quiet: true
+  loop: "{{ dnsmasq.record | default([]) }}"
+  loop_control:
+    loop_var: record
+    label: "{{ record.name | default('UNKNOWN') }}"
+
+- name: "dnsmasq / Verify reverse ..."
+  assert:
+    that:
+      - (reverse.key | ansible.utils.ipaddr('net')) is not false
+      - (reverse.value | ansible.utils.ipaddr('address')) is not false
+    fail_msg: "setup.router.dnsmasq.reverse: keys are networks (prefix), values server addresses ..."
+    quiet: true
+  loop: "{{ dnsmasq.reverse | default({}) | dict2items }}"
+  loop_control:
+    loop_var: reverse
+    label: "{{ reverse.key }}"
+
+- name: "dnsmasq / Verify ptr ..."
+  assert:
+    that:
+      - entry.ip is defined
+      - (entry.ip | ansible.utils.ipaddr) is not false
+      - entry.name is defined
+      - entry.name is string
+    fail_msg: "setup.router.dnsmasq.ptr: every entry needs ip and name ..."
+    quiet: true
+  loop: "{{ dnsmasq.ptr | default([]) }}"
+  loop_control:
+    loop_var: entry
+    label: "{{ entry.ip | default('UNKNOWN') }}"
+
+- name: "dnsmasq / Verify ptr addresses are unique ..."
+  assert:
+    that:
+      - dnsmasq.ptr | default([]) | map(attribute='ip') | unique | length == dnsmasq.ptr | default([]) | length
+    fail_msg: "setup.router.dnsmasq.ptr: duplicated ip ..."
+    quiet: true
+
+- name: "dnsmasq / Verify hosts ..."
+  assert:
+    that:
+      - entry.ip is defined
+      - (entry.ip | ansible.utils.ipaddr) is not false
+      - entry.name is defined
+      - entry.name is string or (entry.name is sequence and entry.name | length > 0)
+    fail_msg: "setup.router.dnsmasq.hosts: every entry needs ip and name (a name or a list of names) ..."
+    quiet: true
+  loop: "{{ dnsmasq.hosts | default([]) }}"
+  loop_control:
+    loop_var: entry
+    label: "{{ entry.ip | default('UNKNOWN') }}"
+
+- name: "dnsmasq / Verify DHCP configuration ..."
+  block:
+    - name: "dnsmasq / Verify DHCP range ..."
+      assert:
+        that:
+          - dnsmasq.dhcp.range is sequence
+          - dnsmasq.dhcp.range | length == 2
+          - dnsmasq.dhcp.range | map('ansible.utils.ipv4') | select | list | length == 2
+          - (dnsmasq.dhcp.router | default('0.0.0.0') | ansible.utils.ipv4) is not false
+          - dnsmasq.dhcp.dns | default([]) is sequence
+          - dnsmasq.dhcp.search | default([]) is sequence
+          - dnsmasq.dhcp.host | default([]) is sequence
+          - dnsmasq.dhcp.authoritative | default(false) is boolean
+          - dnsmasq.dhcp.rapid | default(false) is boolean
+        fail_msg: "setup.router.dnsmasq.dhcp: range must be [ first, last ] (IPv4), router an IPv4 address, dns/search/host lists, authoritative/rapid booleans ..."
+        quiet: true
+
+    - name: "dnsmasq / Verify DHCP hosts ..."
+      assert:
+        that:
+          - entry.mac is defined
+          - entry.mac is regex('(?i)^([a-f0-9]{2}:){5}[a-f0-9]{2}$')
+          - entry.ip is defined
+          - (entry.ip | ansible.utils.ipv4) is not false
+        fail_msg: "setup.router.dnsmasq.dhcp.host: every entry needs mac and ip ..."
+        quiet: true
+      loop: "{{ dnsmasq.dhcp.host | default([]) }}"
+      loop_control:
+        loop_var: entry
+        label: "{{ entry.ip | default('UNKNOWN') }}"
+
+    - name: "dnsmasq / Verify DHCP hosts are unique ..."
+      assert:
+        that:
+          - dnsmasq.dhcp.host | default([]) | map(attribute='mac') | map('lower') | unique | length == dnsmasq.dhcp.host | default([]) | length
+          - dnsmasq.dhcp.host | default([]) | map(attribute='ip') | unique | length == dnsmasq.dhcp.host | default([]) | length
+        fail_msg: "setup.router.dnsmasq.dhcp.host: duplicated mac or ip ..."
+        quiet: true
+  when: dnsmasq.dhcp is defined
+
+- name: "dnsmasq / Install dnsmasq-base ..."
+  include_role:
+    name: wyga/install-packages
+  vars:
+    packages:
+      - dnsmasq-base
+  when: skip_packages is not defined
+
+- name: "dnsmasq / Directories ..."
+  file:
+    path: "{{ directory }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ dnsmasq_dir }}"
+    - "{{ dnsmasq_hostsdir }}"
+    - "{{ dnsmasq_dhcpdir }}"
+  loop_control:
+    loop_var: directory
+
+- name: "dnsmasq / /etc/default/dnsmasq ..."
+  template:
+    src: default/dnsmasq
+    dest: /etc/default/dnsmasq
+    owner: root
+    group: root
+    mode: "0644"
+  notify: dnsmasq-restart
+
+- name: "dnsmasq / {{ dnsmasq_dir }}/{{ dnsmasq_conf }} ..."
+  template:
+    src: dnsmasq/host-policy.conf
+    dest: "{{ dnsmasq_dir }}/{{ dnsmasq_conf }}"
+    owner: root
+    group: root
+    mode: "0644"
+    validate: dnsmasq --test --conf-file=%s
+  notify: dnsmasq-restart
+
+- name: "dnsmasq / Looking for unmanaged files in {{ dnsmasq_dir }} ..."
+  find:
+    paths: "{{ dnsmasq_dir }}"
+    file_type: any
+    hidden: true
+    excludes:
+      - "{{ dnsmasq_conf }}"
+      - README
+  register: dnsmasq_unmanaged
+
+- name: "dnsmasq / Delete unmanaged files from {{ dnsmasq_dir }} ..."
+  file:
+    path: "{{ unmanaged.path }}"
+    state: absent
+  loop: "{{ dnsmasq_unmanaged.files }}"
+  loop_control:
+    loop_var: unmanaged
+    label: "{{ unmanaged.path }}"
+  notify: dnsmasq-restart
+
+# hostsdir: new, changed and deleted files are picked up through inotify
+- name: "dnsmasq / {{ dnsmasq_hostsdir }}/{{ dnsmasq_file }} ..."
+  template:
+    src: dnsmasq/hosts
+    dest: "{{ dnsmasq_hostsdir }}/{{ dnsmasq_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when: dnsmasq.hosts | default([]) | length > 0
+
+- name: "dnsmasq / Remove {{ dnsmasq_hostsdir }}/{{ dnsmasq_file }} ..."
+  file:
+    path: "{{ dnsmasq_hostsdir }}/{{ dnsmasq_file }}"
+    state: absent
+  when: dnsmasq.hosts | default([]) | length == 0
+
+# dhcp-hostsdir: new and changed files are picked up through inotify,
+# removed reservations stay until SIGHUP - hence the reload
+- name: "dnsmasq / {{ dnsmasq_dhcpdir }}/{{ dnsmasq_file }} ..."
+  template:
+    src: dnsmasq/dhcp-hosts
+    dest: "{{ dnsmasq_dhcpdir }}/{{ dnsmasq_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: dnsmasq-reload
+  when: dnsmasq.dhcp.host is defined
+
+- name: "dnsmasq / Remove {{ dnsmasq_dhcpdir }}/{{ dnsmasq_file }} ..."
+  file:
+    path: "{{ dnsmasq_dhcpdir }}/{{ dnsmasq_file }}"
+    state: absent
+  notify: dnsmasq-reload
+  when: dnsmasq.dhcp.host is not defined
+
+- name: "dnsmasq / Looking for unmanaged files in {{ dnsmasq_hostsdir }} and {{ dnsmasq_dhcpdir }} ..."
+  find:
+    paths:
+      - "{{ dnsmasq_hostsdir }}"
+      - "{{ dnsmasq_dhcpdir }}"
+    file_type: any
+    hidden: true
+    excludes:
+      - "{{ dnsmasq_file }}"
+  register: dnsmasq_unmanaged_data
+
+- name: "dnsmasq / Delete unmanaged files from {{ dnsmasq_hostsdir }} and {{ dnsmasq_dhcpdir }} ..."
+  file:
+    path: "{{ unmanaged.path }}"
+    state: absent
+  loop: "{{ dnsmasq_unmanaged_data.files }}"
+  loop_control:
+    loop_var: unmanaged
+    label: "{{ unmanaged.path }}"
+  notify: dnsmasq-reload
+
+- name: "dnsmasq / Install dnsmasq ..."
+  include_role:
+    name: wyga/install-packages
+  vars:
+    packages:
+      - dnsmasq
+  when: skip_packages is not defined
+
+- name: "dnsmasq / Service ..."
+  systemd:
+    name: dnsmasq
+    enabled: true
+    state: started
+  when: not ansible_check_mode

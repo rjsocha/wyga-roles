@@ -1,14 +1,81 @@
 ---
+- name: "Bird / Configuration from policy ..."
+  set_fact:
+    bird_setup: "{{ host.setup.bird }}"
+
+- name: "Bird / Cast include as list ..."
+  set_fact:
+    bird_setup: "{{ bird_setup | combine({'include': [ bird_setup.include ]}) }}"
+  when: bird_setup.include is string
+
+- name: "Bird / Verify include ..."
+  assert:
+    that:
+      - bird_setup.include is sequence
+      - include is string
+      - include is regex('^site/[^/]+/bird/[^/]+\\.yaml$')
+      - (playbook_dir ~ '/' ~ include) is file
+    fail_msg: "setup.bird.include: every entry must be an existing file site/<site>/bird/<name>.yaml ..."
+    quiet: true
+  loop: "{{ bird_setup.include | default([]) }}"
+  loop_control:
+    loop_var: include
+    label: "{{ include }}"
+
+- name: "Bird / Load include ..."
+  set_fact:
+    bird_include: "{{ lookup('file', playbook_dir ~ '/' ~ include) | from_yaml }}"
+  loop: "{{ bird_setup.include | default([]) }}"
+  loop_control:
+    loop_var: include
+    label: "{{ include }}"
+  register: bird_include_loaded
+
+- name: "Bird / Verify included files ..."
+  assert:
+    that:
+      - loaded.ansible_facts.bird_include is mapping
+      - loaded.ansible_facts.bird_include.keys() | difference(['prefix', 'static']) | length == 0
+      - loaded.ansible_facts.bird_include.prefix | default({}) is mapping
+      - loaded.ansible_facts.bird_include.static | default([]) | type_debug == 'list'
+    fail_msg: "{{ loaded.include }}: only prefix (map) and static (list) are allowed ..."
+    quiet: true
+  loop: "{{ bird_include_loaded.results | default([]) }}"
+  loop_control:
+    loop_var: loaded
+    label: "{{ loaded.include }}"
+
+- name: "Bird / Verify include prefix sets are not redefined ..."
+  assert:
+    that:
+      - included_sets | unique | length == included_sets | length
+      - included_sets | intersect(bird_setup.prefix | default({}) | list) | length == 0
+    fail_msg: "setup.bird: a prefix set is defined more than once (include files and policy) ..."
+    quiet: true
+  vars:
+    included_sets: "{{ bird_include_loaded.results | default([]) | map(attribute='ansible_facts.bird_include.prefix', default={}) | map('list') | flatten }}"
+  when: bird_setup.include | default([]) | length > 0
+
+- name: "Bird / Merge include ..."
+  set_fact:
+    bird_setup: >-
+      {{ bird_setup | combine({
+           'prefix': (bird_include_loaded.results | map(attribute='ansible_facts.bird_include.prefix', default={}) | list + [bird_setup.prefix | default({})]) | combine,
+           'static': bird_include_loaded.results | map(attribute='ansible_facts.bird_include.static', default=[]) | flatten(levels=1) + bird_setup.static | default([])
+         }) }}
+  when: bird_setup.include | default([]) | length > 0
+
 - name: "Bird / Verify configuration ..."
   assert:
     that:
-      - host.setup.bird.as | int > 0
-      - host.setup.bird.id | ansible.utils.ipv4('address') is not false
-      - host.setup.bird.prefix | default({}) is mapping
-      - host.setup.bird.peer | default([]) | type_debug == 'list'
-      - host.setup.bird.direct | default([]) | type_debug == 'list'
-      - host.setup.bird.bfd | default([]) | type_debug == 'list'
-    fail_msg: "setup.bird: 'as' and 'id' are required, 'prefix' is a map of prefix lists, 'peer', 'direct' and 'bfd' are lists"
+      - bird_setup.as | int > 0
+      - bird_setup.id | ansible.utils.ipv4('address') is not false
+      - bird_setup.prefix | default({}) is mapping
+      - bird_setup.peer | default([]) | type_debug == 'list'
+      - bird_setup.direct | default([]) | type_debug == 'list'
+      - bird_setup.bfd | default([]) | type_debug == 'list'
+      - bird_setup.static | default([]) | type_debug == 'list'
+    fail_msg: "setup.bird: 'as' and 'id' are required, 'prefix' is a map of prefix lists, 'peer', 'direct', 'bfd' and 'static' are lists"
     quiet: true
 
 - name: "Bird / Verify prefix sets ..."
@@ -20,7 +87,7 @@
       - prefix_set.value | map('regex_replace', '([+-]|\\{[0-9]+,[0-9]+\\})$', '') | select('search', '/') | map('ansible.utils.ipv4') | select | list | length == prefix_set.value | length
     fail_msg: "setup.bird.prefix.{{ prefix_set.key }}: a non-empty list of IPv4 prefixes, optionally ending with +, - or {a,b}"
     quiet: true
-  loop: "{{ host.setup.bird.prefix | default({}) | dict2items }}"
+  loop: "{{ bird_setup.prefix | default({}) | dict2items }}"
   loop_control:
     loop_var: prefix_set
     label: "{{ prefix_set.key }}"
@@ -36,7 +103,7 @@
       - peer.auth is not defined or confidential.bird.password[peer.auth] is defined
     fail_msg: "setup.bird.peer {{ peer.name | default('?') }}: name and ip are required, auth names a password in confidential.bird.password"
     quiet: true
-  loop: "{{ host.setup.bird.peer | default([]) }}"
+  loop: "{{ bird_setup.peer | default([]) }}"
   loop_control:
     loop_var: peer
     label: "{{ peer.name | default('?') }}"
@@ -57,28 +124,44 @@
             and spec.local_pref | default(0) | string is match('^[0-9]+$'))
     fail_msg: "setup.bird.peer {{ peer_dir[0].name }}.{{ peer_dir[1] }}: all, none, a list of prefix sets, or a map of accept, reject (prefix, community), community, prepend, local_pref"
     quiet: true
-  loop: "{{ host.setup.bird.peer | default([]) | product(['import', 'export']) | list }}"
+  loop: "{{ bird_setup.peer | default([]) | product(['import', 'export']) | list }}"
   loop_control:
     loop_var: peer_dir
     label: "{{ peer_dir[0].name }}.{{ peer_dir[1] }}"
   vars:
     spec: "{{ peer_dir[0][peer_dir[1]] | default('none') }}"
-    sets: "{{ host.setup.bird.prefix | default({}) | list }}"
+    sets: "{{ bird_setup.prefix | default({}) | list }}"
     communities: "{{ (spec.community | default([]) + (spec.reject | default({})).community | default([])) if spec is mapping else [] }}"
+
+- name: "Bird / Verify static routes ..."
+  assert:
+    that:
+      - route.keys() | difference(['prefix', 'via']) == []
+      - route.prefix is defined
+      - route.prefix in bird_setup.prefix | default({})
+      - bird_setup.prefix[route.prefix] | select('match', '.*([+-]|\\{[0-9]+,[0-9]+\\})$') | list | length == 0
+      - route.via is defined
+      - route.via | ansible.utils.ipv4('address') is not false
+    fail_msg: "setup.bird.static: every entry needs prefix (a prefix set without +, - or {a,b}) and via (IPv4 address)"
+    quiet: true
+  loop: "{{ bird_setup.static | default([]) }}"
+  loop_control:
+    loop_var: route
+    label: "{{ route.prefix | default('?') }}"
 
 - name: "Bird / Verify kernel ..."
   assert:
     that:
-      - host.setup.bird.kernel | default({}) is mapping
-      - host.setup.bird.kernel | default({}) | list | difference(['learn']) == []
-      - host.setup.bird.kernel.learn | default('none') in ['none', 'static']
+      - bird_setup.kernel | default({}) is mapping
+      - bird_setup.kernel | default({}) | list | difference(['learn']) == []
+      - bird_setup.kernel.learn | default('none') in ['none', 'static']
     fail_msg: "setup.bird.kernel.learn: none or static"
     quiet: true
 
 - name: "Bird / Verify unique peer names ..."
   assert:
     that:
-      - host.setup.bird.peer | default([]) | map(attribute='name') | unique | length == host.setup.bird.peer | default([]) | length
+      - bird_setup.peer | default([]) | map(attribute='name') | unique | length == bird_setup.peer | default([]) | length
     fail_msg: "setup.bird.peer: names must be unique"
     quiet: true
 

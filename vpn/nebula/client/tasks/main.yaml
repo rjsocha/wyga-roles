@@ -1,0 +1,30 @@
+---
+- name: "nebula client / Configuration ..."
+  set_fact:
+    nebula_client_sites: "{{ host.setup.vpn.client.nebula }}"
+
+- name: "nebula client / Verify configuration ..."
+  assert:
+    that:
+      - nebula_client_sites is sequence
+      - nebula_client_sites is not string
+      - nebula_client_sites | length > 0
+      - nebula_client_sites | select('mapping') | list | length == nebula_client_sites | length
+      - nebula_client_sites | map(attribute='name') | unique | length == nebula_client_sites | length
+      - nebula_client_sites | map(attribute='tun') | unique | length == nebula_client_sites | length
+    fail_msg: "setup.vpn.client.nebula must be a list of sites with unique name and tun ..."
+    quiet: true
+
+- name: "nebula client / Install nebula-vpn ..."
+  include_role:
+    name: wyga/install-packages
+  vars:
+    packages:
+      - nebula-vpn
+
+- name: "nebula client / Sites ..."
+  include_tasks: site.yaml
+  loop: "{{ nebula_client_sites }}"
+  loop_control:
+    loop_var: nebula_site
+    label: "{{ nebula_site.name }}"

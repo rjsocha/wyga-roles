@@ -1,0 +1,2 @@
+# {{ ansible_managed }}
+VLMCSD_OPTS="-v{% for address in vlmcsd.listen %} -L {{ address | ansible.utils.ipwrap }}:{{ vlmcsd.port | default(1688) }}{% endfor %}"

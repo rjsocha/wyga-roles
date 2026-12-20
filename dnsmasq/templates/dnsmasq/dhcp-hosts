@@ -1,0 +1,4 @@
+#jinja2: trim_blocks: True, lstrip_blocks: True
+{% for entry in dnsmasq.dhcp.host %}
+{{ entry.mac | lower }},{{ entry.ip }}{{ (',' ~ entry.name) if entry.name is defined else '' }}
+{% endfor %}

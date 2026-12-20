@@ -7,6 +7,19 @@ Name={{ interface.match.name }}
 MACAddress={{ interface.match.mac | upper }}
 {% endif %}
 
+{% if interface.activation is defined or interface.link.mac is defined %}
+[Link]
+{% if interface.link.mac is defined %}
+MACAddress={{ interface.link.mac | upper }}
+{% endif %}
+{% if interface.activation is defined %}
+ActivationPolicy={{ interface.activation }}
+{% if interface.activation in [ 'manual', 'down', 'always-down' ] %}
+RequiredForOnline=no
+{% endif %}
+{% endif %}
+
+{% endif %}
 [Network]
 IPv6AcceptRA={{ 'yes' if interface.ra | default(false) else 'no' }}
 LinkLocalAddressing={{ interface.lla | default('ipv6') | string }}
@@ -20,6 +33,20 @@ DNS={{ interface.dns | ansible.utils.ipaddr('address') | join(' ') }}
 Domains={{ interface.domains if interface.domains is string else interface.domains | join(' ') }}
 {% endif %}
 LLMNR=no
+{% for tunnel in interface.tunnel | default([]) %}
+Tunnel={{ tunnel }}
+{% endfor %}
+{% if interface.advertise is defined %}
+IPv6SendRA=yes
+{% endif %}
+{% for prefix in (interface.advertise.prefix if interface.advertise is defined else []) %}
+
+[IPv6Prefix]
+Prefix={{ prefix }}
+{% if interface.advertise.preferred is defined %}
+PreferredLifetimeSec={{ interface.advertise.preferred }}
+{% endif %}
+{% endfor %}
 {% for route in routes %}
 
 [Route]
@@ -32,5 +59,8 @@ Gateway={{ route.via }}
   {% if route.onlink | default(false) %}
 GatewayOnLink=yes
   {% endif %}
+{% endif %}
+{% if route.metric is defined %}
+Metric={{ route.metric }}
 {% endif %}
 {% endfor %}

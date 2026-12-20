@@ -1,0 +1,103 @@
+---
+- name: "keepalived / Configuration ..."
+  set_fact:
+    keepalived: "{{ host.setup.router.keepalived }}"
+
+- name: "keepalived / Verify configuration ..."
+  assert:
+    that:
+      - keepalived.instance is defined
+      - keepalived.instance is sequence
+      - keepalived.instance | length > 0
+      - keepalived.instance | map(attribute='name') | unique | length == keepalived.instance | length
+      - keepalived.instance | map(attribute='id') | unique | length == keepalived.instance | length
+    fail_msg: "setup.router.keepalived.instance: a non-empty list, names and ids unique ..."
+    quiet: true
+
+- name: "keepalived / Verify instances ..."
+  assert:
+    that:
+      - instance.name is defined
+      - instance.name is regex('^[A-Za-z0-9_-]+$')
+      - instance.interface is defined
+      - instance.interface is string
+      - instance.id is defined
+      - instance.id | string is regex('^[0-9]+$')
+      - instance.id | int >= 1
+      - instance.id | int <= 255
+      - instance.priority is defined
+      - instance.priority | string is regex('^[0-9]+$')
+      - instance.priority | int >= 1
+      - instance.priority | int <= 254
+      - instance.address is defined
+      - instance.address is sequence
+      - instance.address | length > 0
+      - instance.address | map('ansible.utils.ipaddr') | select | list | length == instance.address | length
+      - instance.master.interface | default([]) is sequence
+      - instance.master.interface | default([]) is not string
+    fail_msg: "setup.router.keepalived.instance: name, interface, id (1-255), priority (1-254), address (a list of addresses with prefix), optional master.interface (a list) ..."
+    quiet: true
+  loop: "{{ keepalived.instance }}"
+  loop_control:
+    loop_var: instance
+    label: "{{ instance.name | default('UNKNOWN') }}"
+
+- name: "keepalived / Install ..."
+  include_role:
+    name: wyga/install-packages
+  vars:
+    packages:
+      - keepalived
+
+- name: "keepalived / /etc/site/keepalived ..."
+  file:
+    path: /etc/site/keepalived
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: "keepalived / Notify scripts ..."
+  template:
+    src: keepalived/notify
+    dest: "/etc/site/keepalived/notify-{{ instance.name }}"
+    owner: root
+    group: root
+    mode: "0700"
+  loop: "{{ keepalived.instance | selectattr('master', 'defined') | list }}"
+  loop_control:
+    loop_var: instance
+    label: "{{ instance.name }}"
+
+- name: "keepalived / Looking for unmanaged notify scripts ..."
+  find:
+    paths: /etc/site/keepalived
+    patterns: "notify-*"
+    excludes: "{{ keepalived.instance | selectattr('master', 'defined') | map(attribute='name') | map('regex_replace', '^', 'notify-') | list }}"
+  register: keepalived_unmanaged
+
+- name: "keepalived / Delete unmanaged notify scripts ..."
+  file:
+    path: "{{ unmanaged.path }}"
+    state: absent
+  loop: "{{ keepalived_unmanaged.files }}"
+  loop_control:
+    loop_var: unmanaged
+    label: "{{ unmanaged.path }}"
+
+- name: "keepalived / /etc/keepalived/keepalived.conf ..."
+  template:
+    src: keepalived/keepalived.conf
+    dest: /etc/keepalived/keepalived.conf
+    owner: root
+    group: root
+    mode: "0640"
+    validate: keepalived --config-test --use-file=%s
+  notify: keepalived-reload
+
+- name: "keepalived / Service ..."
+  systemd:
+    name: keepalived
+    enabled: true
+    state: started
+  when: not ansible_check_mode

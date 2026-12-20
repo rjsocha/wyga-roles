@@ -1,0 +1,26 @@
+---
+- name: "Check if trunk is an interface name or a MAC address ..."
+  set_fact:
+    is_mac: "{{ true if trunk is regex('(?i)^([a-f0-9]{2}:){5}[a-f0-9]{2}$') else false }}"
+
+- name: "Prepare trunk interface name ..."
+  set_fact:
+    ifname: "{{ trunk | replace(':','') | upper if is_mac else trunk }}"
+    trunk_vlans: "{{ host.network.vlan | selectattr('trunk', 'match', '(?i)^' ~ (trunk | regex_escape) ~ '$') | list }}"
+
+- name: "Configure trunk ..."
+  template:
+    src: "network/vlan/trunk"
+    dest: "/etc/systemd/network/10-vlan-trunk-{{ ifname }}.network"
+    group: root
+    owner: root
+    mode: 0644
+  register: vlan_change
+
+- name: "Update vlan changed status ..."
+  set_fact:
+    vlan_changed: "{{ vlan_changed or vlan_change.changed }}"
+
+- name: "Mark configuration of trunk as managed ..."
+  set_fact:
+    networkd_managed_files: "{{ networkd_managed_files + [ '10-vlan-trunk-' ~ ifname ~ '.network' ] }}"

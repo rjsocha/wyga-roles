@@ -1,0 +1,6 @@
+---
+- name: vlmcsd-restart
+  systemd:
+    name: vlmcsd
+    state: restarted
+  when: not ansible_check_mode

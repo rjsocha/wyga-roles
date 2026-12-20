@@ -1,0 +1,12 @@
+---
+- name: "Configure tunnel device {{ tunnel_entry.name }} ..."
+  template:
+    src: "network/netdev/tunnel"
+    dest: "/etc/systemd/network/05-tunnel-{{ tunnel_entry.name }}.netdev"
+    group: root
+    owner: root
+    mode: 0644
+
+- name: "Mark configuration of tunnel as managed ..."
+  set_fact:
+    networkd_managed_files: "{{ networkd_managed_files + [ '05-tunnel-' ~ tunnel_entry.name ~ '.netdev' ] }}"

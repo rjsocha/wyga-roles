@@ -32,4 +32,7 @@ Gateway={{ route.via }}
 GatewayOnLink=yes
   {% endif %}
 {% endif %}
+{% if route.metric is defined %}
+Metric={{ route.metric }}
+{% endif %}
 {% endfor %}

@@ -220,6 +220,26 @@
     name: wyga/plotka
   when: host.setup.plotka is defined
 
+- name: "Configure dnsmasq Service ..."
+  include_role:
+    name: wyga/dnsmasq
+  when: host.setup.router.dnsmasq is defined
+
+- name: "Nebula client ..."
+  include_role:
+    name: wyga/vpn/nebula/client
+  when: host.setup.vpn is defined and host.setup.vpn is mapping and host.setup.vpn.client.nebula is defined
+
+- name: "Configure keepalived Service ..."
+  include_role:
+    name: wyga/keepalived
+  when: host.setup.router.keepalived is defined
+
+- name: "Configure vlmcsd Service ..."
+  include_role:
+    name: wyga/vlmcsd
+  when: host.setup.router.vlmcsd is defined
+
 - name: "Configure bird Service ..."
   include_role:
     name: wyga/bird

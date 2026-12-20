@@ -67,9 +67,69 @@ The chains are part of the master template: changing the list restarts the
 firewall, which empties them - list the owning service in `firewall.restart`
 so it refills them.
 
+# Profile kvm-open (firewall.profile: kvm-open)
+
+A KVM host whose guests sit in a bridge of the LAN (`setup.kvm.network` is the
+name of that bridge, e.g. `lan0`) and which serves DNS and DHCP to that LAN.
+The `generic` skeleton plus:
+
+ - DNS (53/udp, 53/tcp) and DHCP (67/udp) accepted on the bridge,
+ - bridged traffic accepted in FORWARD (`-m physdev --physdev-is-bridged`),
+   so guests keep working when `br_netfilter` is loaded.
+
+Routed traffic still meets `FORWARD DROP`.
+
+```yaml
+setup:
+  kvm:
+    network: lan0
+firewall:
+  profile: kvm-open
+```
+
+# Profile router (firewall.profile: router)
+
+A router: the `generic` skeleton with forwarding open and NAT towards the
+uplink, configured in `firewall.router`:
+
+ - `lan` - inside interface (or a list): everything from it reaches the host,
+ - `wan` - uplink interface: `source` networks leave it with MASQUERADE,
+ - `masquerade` - extra `MASQUERADE --random-fully` for `src`, matched by
+   destination (`dst`), by outgoing interface (`out`, e.g. the tunnel of a VPN
+   the router joins as a client) or both, evaluated first,
+ - `exempt` - networks never NATed between each other (ACCEPT for every
+   pair), evaluated before the uplink MASQUERADE,
+ - `internal` - networks that never leave through `wan`: FORWARD rejects
+   them there (icmp-net-unreachable) before any other rule. While the route
+   to such a network is missing (BGP not up yet after a VRRP takeover), the
+   packets of a running connection would otherwise go out through the
+   default route and get a MASQUERADE conntrack entry that keeps NATing the
+   connection after the route is back.
+
+FORWARD ends with ACCEPT, after `FILTER-FORWARD-RULES` and the `filter`
+chains. Other INPUT rules (BGP, BFD, ...) come from `firewall.input`.
+`firewall.mapping` (DNAT, `from: <address>:<port>`, `to`, optional `proto`,
+default tcp, and `in`) works as in the `kvm` profile.
+
+```yaml
+firewall:
+  profile: router
+  router:
+    lan: enp2s0
+    wan: enp1s0
+    source: [ 192.0.2.0/24 ]
+    masquerade:
+      - { src: 192.0.2.0/24, dst: 198.51.100.0/24 }
+      - { src: 192.0.2.0/24, out: vpn0 }
+    exempt: [ 10.0.0.0/8, 192.168.0.0/16 ]
+    internal: [ 198.51.100.0/24 ]
+  input:
+    - allow: icmp
+```
+
 # Site profiles (firewall.profile: <name>)
 
-Built-in profiles: `docker` (default), `kvm` and `generic`. A site can add its own
+Built-in profiles: `docker` (default), `kvm`, `kvm-open`, `router` and `generic`. A site can add its own
 profile without changing the role - `firewall.profile: <name>` first looks for
 
  - `site/<host_policy_site>/firewall/profile/<name>/rules`

@@ -65,7 +65,10 @@ def _vpn_domains(playbook_dir, name):
 
 def _vpn(host, playbook_dir):
     out = []
-    for entry in (host.get('setup') or {}).get('vpn') or []:
+    vpn = (host.get('setup') or {}).get('vpn') or []
+    if isinstance(vpn, dict):
+        vpn = ((vpn.get('server') or {}).get('nebula')) or []
+    for entry in vpn:
         if not isinstance(entry, dict) or 'name' not in entry:
             continue
         addresses = _marked(entry, True, 'setup.vpn')

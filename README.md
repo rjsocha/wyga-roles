@@ -139,7 +139,7 @@ Each role has its own `README.md`. The main areas:
 | `setup.ssh` | `ssh` |
 | `setup.monitoring` | `monitoring` |
 | `setup.audit` | `audit` |
-| `setup.vpn` | `nebula-vpn` |
+| `setup.vpn` | `nebula-vpn` (`server.nebula`, or the list form), `vpn/nebula/client` (`client.nebula`) |
 | `setup.kvm` | `kvm`, `kvm-profile` |
 | `setup.ingress` | `ingress` |
 | `security.updates` | `updates` |

@@ -1,0 +1,17 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# keepalived notify for {{ instance.name }}: <type> <name> <state> <priority>
+set -eufo pipefail
+IFS=$'\t\n'
+
+case "${3:-}" in
+  MASTER) action=up ;;
+  BACKUP|FAULT|STOP) action=down ;;
+  *) exit 0 ;;
+esac
+
+for iface in {{ instance.master.interface | join(' ') }}
+do
+  logger -t keepalived-notify -- "{{ instance.name }} ${3}: ${action} ${iface}"
+  networkctl "${action}" "${iface}" || true
+done

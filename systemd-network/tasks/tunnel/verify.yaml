@@ -1,0 +1,16 @@
+---
+- name: "systemd-networkd / tunnel / verify configuration ..."
+  assert:
+    that:
+      - tunnel_entry.keys() | difference(['name', 'kind', 'local', 'remote', 'mtu', 'ttl']) == []
+      - tunnel_entry.name is defined
+      - tunnel_entry.name is string
+      - tunnel_entry.name is regex('^[a-zA-Z0-9@.+_-]{1,15}$')
+      - tunnel_entry.kind | default('sit') in [ 'sit' ]
+      - tunnel_entry.local is defined
+      - (tunnel_entry.local | ansible.utils.ipv4('address')) is not false
+      - tunnel_entry.remote is defined
+      - (tunnel_entry.remote | ansible.utils.ipv4('address')) is not false
+      - tunnel_entry.mtu | default(1480) | string is regex('^[0-9]+$')
+      - tunnel_entry.ttl | default(255) | string is regex('^[0-9]+$')
+    msg: "Unable to continue, check tunnel configuration for {{ tunnel_entry.name | default('UNKNOWN') }} (name, kind sit, local and remote IPv4, optional mtu and ttl) ..."

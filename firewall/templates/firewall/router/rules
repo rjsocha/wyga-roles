@@ -1,0 +1,99 @@
+#jinja2: trim_blocks: True, lstrip_blocks: True
+# {{ ansible_managed }}
+{% set chains = host.firewall.chains | default({}) %}
+{% set router = host.firewall.router %}
+{% set router_lan = [ router.lan ] if router.lan is string else router.lan %}
+*filter
+:INPUT ACCEPT [0:0]
+:FORWARD DROP [0:0]
+:OUTPUT ACCEPT [0:0]
+:FILTER-INPUT-RULES - [0:0]
+:FILTER-OUTPUT-RULES - [0:0]
+:FILTER-FORWARD-RULES - [0:0]
+{% for chain in chains.filter | default([]) %}
+:{{ chain }} - [0:0]
+{% endfor %}
+-A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A INPUT -m conntrack --ctstate INVALID -j DROP
+-A INPUT -i lo -j ACCEPT
+{% for iface in router_lan %}
+-A INPUT -i {{ iface }} -j ACCEPT
+{% endfor %}
+-A INPUT -j FILTER-INPUT-RULES
+-A INPUT -j REJECT --reject-with icmp-host-prohibited
+-A INPUT -m comment --comment MANAGED-FIREWALL
+{% for dst in router.internal | default([]) %}
+-A FORWARD -o {{ router.wan }} -d {{ dst }} -j REJECT --reject-with icmp-net-unreachable
+{% endfor %}
+-A FORWARD -j FILTER-FORWARD-RULES
+{% for chain in chains.filter | default([]) %}
+-A FORWARD -j {{ chain }}
+{% endfor %}
+-A FORWARD -j ACCEPT
+-A OUTPUT -j FILTER-OUTPUT-RULES
+{% if firewall_rules | default(false) %}
+{% include "firewall/generic/rules-filter" %}
+{% endif %}
+COMMIT
+*nat
+:PREROUTING ACCEPT [0:0]
+:POSTROUTING ACCEPT [0:0]
+:INPUT ACCEPT [0:0]
+:OUTPUT ACCEPT [0:0]
+:NAT-INPUT-RULES ACCEPT [0:0]
+:NAT-OUTPUT-RULES ACCEPT [0:0]
+:NAT-PREROUTING-RULES ACCEPT [0:0]
+:NAT-POSTROUTING-RULES ACCEPT [0:0]
+{% for chain in chains.nat | default([]) %}
+:{{ chain }} - [0:0]
+{% endfor %}
+-A INPUT -j NAT-INPUT-RULES
+-A OUTPUT -j NAT-OUTPUT-RULES
+-A PREROUTING -j NAT-PREROUTING-RULES
+-A POSTROUTING -j NAT-POSTROUTING-RULES
+{% for chain in chains.nat | default([]) %}
+-A POSTROUTING -j {{ chain }}
+{% endfor %}
+{% for rule in router.masquerade | default([]) %}
+-A POSTROUTING -s {{ rule.src }}{{ (' -d ' ~ rule.dst) if rule.dst is defined else '' }}{{ (' -o ' ~ rule.out) if rule.out is defined else '' }} -j MASQUERADE --random-fully
+{% endfor %}
+{% for src in router.exempt | default([]) %}
+{% for dst in router.exempt %}
+-A POSTROUTING -s {{ src }} -d {{ dst }} -j ACCEPT
+{% endfor %}
+{% endfor %}
+{% for src in router.source | default([]) %}
+-A POSTROUTING -s {{ src }} -o {{ router.wan }} -j MASQUERADE
+{% endfor %}
+{% if host.firewall.mapping is defined %}
+{% for rule in host.firewall.mapping %}
+{% set dst = rule.from | split(':') | first %}
+{% set dport = rule.from | split(':') | last %}
+-A PREROUTING
+  {{- ' -m ' ~ rule.proto if rule.proto is defined else ' -m tcp' -}}
+  {{- ' -p ' ~ rule.proto if rule.proto is defined else ' -p tcp' -}}
+  {{- ' -i ' ~ rule.in if rule.in is defined else '' -}}
+  {{- ' --dport ' ~ dport -}}
+  {{- ' -d ' ~ dst -}}
+  {{ '' }} -j DNAT --to {{ rule.to }}
+{% endfor %}
+{% endif %}
+{% if firewall_rules | default(false) %}
+{% include "firewall/generic/rules-nat" %}
+{% endif %}
+COMMIT
+{% if chains.mangle | default([]) %}
+*mangle
+:PREROUTING ACCEPT [0:0]
+:INPUT ACCEPT [0:0]
+:FORWARD ACCEPT [0:0]
+:OUTPUT ACCEPT [0:0]
+:POSTROUTING ACCEPT [0:0]
+{% for chain in chains.mangle %}
+:{{ chain }} - [0:0]
+{% endfor %}
+{% for chain in chains.mangle %}
+-A FORWARD -j {{ chain }}
+{% endfor %}
+COMMIT
+{% endif %}

@@ -1,0 +1,44 @@
+---
+- name: "vlmcsd / Configuration ..."
+  set_fact:
+    vlmcsd: "{{ host.setup.router.vlmcsd }}"
+
+- name: "vlmcsd / Cast listen as list ..."
+  set_fact:
+    vlmcsd: "{{ vlmcsd | combine({'listen': [ vlmcsd.listen ]}) }}"
+  when: vlmcsd.listen is string
+
+- name: "vlmcsd / Verify configuration ..."
+  assert:
+    that:
+      - vlmcsd.listen is defined
+      - vlmcsd.listen is sequence
+      - vlmcsd.listen | length > 0
+      - vlmcsd.listen | map('ansible.utils.ipaddr') | select | list | length == vlmcsd.listen | length
+      - vlmcsd.port | default(1688) | string is regex('^[0-9]+$')
+    fail_msg: "setup.router.vlmcsd: listen must be a list of IP addresses, port a number ..."
+    quiet: true
+
+- name: "vlmcsd / Install ..."
+  include_role:
+    name: wyga/install-packages
+  vars:
+    packages:
+      - wyga-vlmcsd
+  when: skip_packages is not defined
+
+- name: "vlmcsd / /etc/default/vlmcsd ..."
+  template:
+    src: default/vlmcsd
+    dest: /etc/default/vlmcsd
+    owner: root
+    group: root
+    mode: "0644"
+  notify: vlmcsd-restart
+
+- name: "vlmcsd / Service ..."
+  systemd:
+    name: vlmcsd
+    enabled: true
+    state: started
+  when: not ansible_check_mode

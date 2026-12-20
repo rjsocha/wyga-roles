@@ -1,0 +1,10 @@
+#jinja2: trim_blocks: True, lstrip_blocks: True
+[NetDev]
+Name={{ tunnel_entry.name }}
+Kind={{ tunnel_entry.kind | default('sit') }}
+MTUBytes={{ tunnel_entry.mtu | default(1480) }}
+
+[Tunnel]
+Local={{ tunnel_entry.local }}
+Remote={{ tunnel_entry.remote }}
+TTL={{ tunnel_entry.ttl | default(255) }}

@@ -1,0 +1,81 @@
+#jinja2: trim_blocks: True, lstrip_blocks: True
+# {{ ansible_managed }}
+pki:
+  ca: |
+    {{ nebula_site.ca | trim | indent(4) }}
+  cert: /etc/site/vpn/{{ nebula_client_site }}/host.crt
+  key: /etc/site/vpn/{{ nebula_client_site }}/host.key
+
+static_host_map:
+{% for vpn_ip, remotes in nebula_site.lighthouse.items() %}
+  "{{ vpn_ip }}": [ {{ remotes | map('to_json') | join(', ') }} ]
+{% endfor %}
+
+lighthouse:
+  interval: 60
+  hosts:
+{% for vpn_ip in nebula_site.lighthouse.keys() %}
+    - "{{ vpn_ip }}"
+{% endfor %}
+
+{% if nebula_site.offloads | default(true) %}
+listen:
+  udp_offloads: true
+
+{% endif %}
+punchy:
+  punch: true
+  respond: true
+  target_all_remotes: true
+
+relay:
+  relays:
+{% for vpn_ip in nebula_site.relay | default(nebula_site.lighthouse.keys() | list) %}
+    - "{{ vpn_ip }}"
+{% endfor %}
+
+tun:
+  dev: {{ nebula_site.tun }}
+  drop_local_broadcast: true
+  drop_multicast: true
+{% if nebula_site.offloads | default(true) %}
+  use_offloads: true
+{% endif %}
+{% if nebula_site.route | default([]) | length > 0 %}
+  unsafe_routes:
+{% for route in nebula_site.route %}
+    - route: {{ route.to }}
+      via: {{ route.via }}
+      metric: {{ route.metric | default(1000) }}
+      install: true
+{% endfor %}
+{% endif %}
+
+logging:
+  level: error
+
+local_api:
+  control:
+    socket: /run/nebula/{{ nebula_client_site }}.sock
+
+tunnels:
+  drop_inactive: true
+  inactivity_timeout: 120m
+
+firewall:
+  outbound_action: reject
+  inbound_action: reject
+  outbound:
+    - port: any
+      proto: any
+      host: any
+
+    - port: any
+      proto: any
+      host: any
+      local_cidr: 0.0.0.0/0
+
+  inbound:
+    - port: any
+      proto: icmp
+      host: any

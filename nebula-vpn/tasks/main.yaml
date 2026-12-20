@@ -1,3 +1,8 @@
+- name: "VPN servers ..."
+  set_fact:
+    nebula_server_entries: "{{ (host.setup.vpn.server.nebula | default([])) if host.setup.vpn is mapping else host.setup.vpn }}"
+  when: host.setup.vpn is defined
+
 - name: "VPN Setup ..."
   include_tasks: vpn.yaml
-  when: host.setup.vpn is defined
+  when: host.setup.vpn is defined and nebula_server_entries | length > 0

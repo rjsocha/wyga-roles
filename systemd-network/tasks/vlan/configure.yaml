@@ -1,0 +1,21 @@
+---
+- name: "Prepare vlan changed status variable ..."
+  set_fact:
+    vlan_changed: "{{ vlan_changed | default(false) }}"
+
+- name: "Configure vlan device ..."
+  template:
+    src: "network/netdev/vlan"
+    dest: "/etc/systemd/network/05-vlan-{{ vlan_entry.name }}.netdev"
+    group: root
+    owner: root
+    mode: 0644
+  register: vlan_change
+
+- name: "Update vlan changed status ..."
+  set_fact:
+    vlan_changed: "{{ vlan_changed or vlan_change.changed }}"
+
+- name: "Mark configuration of vlan as managed ..."
+  set_fact:
+    networkd_managed_files: "{{ networkd_managed_files + [ '05-vlan-' ~ vlan_entry.name ~ '.netdev' ] }}"

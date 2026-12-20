@@ -109,6 +109,7 @@
               - dhcp-client
               - dhcpcd-base
               - netplan.io
+              - vlan
             state: absent
             autoremove: yes
             purge: yes
