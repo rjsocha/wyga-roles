@@ -25,3 +25,18 @@
     sysstat_state: "{{ systemdConfig.service.sysstat.enable | default(false) }}"
   notify:
     - systemd-service-sysstat
+
+- name: "SYSTEMD / Service / sysstat / state ..."
+  systemd:
+    name: "{{ sysstat_unit }}"
+    enabled: "{{ systemdConfig.service.sysstat.enable | default(false) | bool }}"
+    masked: false
+    daemon_reload: true
+    state: "{{ 'started' if systemdConfig.service.sysstat.enable | default(false) | bool else 'stopped' }}"
+  loop:
+    - sysstat.service
+    - sysstat-collect.timer
+    - sysstat-summary.timer
+  loop_control:
+    loop_var: sysstat_unit
+  when: not ansible_check_mode
