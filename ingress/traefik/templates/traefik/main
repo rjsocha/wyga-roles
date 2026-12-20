@@ -6,6 +6,27 @@ global:
 log:
   level: "{{ IngressConfig.log | default('error') }}"
 
+{% if IngressConfig.access.log | default(false) %}
+accessLog:
+  filePath: "{{ ingress_default_access_log }}"
+  format: "{{ IngressConfig.access.format | default('json') }}"
+  fields:
+    headers:
+      defaultMode: drop
+      names:
+        User-Agent: keep
+        Referer: keep
+        Origin: keep
+        Sec-Fetch-Site: keep
+        Sec-Fetch-Mode: keep
+        X-Forwarded-For: keep
+        X-Real-Ip: keep
+        Content-Type: keep
+        Accept: keep
+        Authorization: redact
+        Cookie: redact
+
+{% endif %}
 {% set docker = (IngressConfig.provider.docker | default({})) or {} %}
 {% set feature_expose_vhost = 'expose.vhost' in (docker.feature | default([])) %}
 providers:

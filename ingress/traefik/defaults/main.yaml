@@ -1,1 +1,2 @@
 ingress_default_runtime_dir: "/etc/site/ingress"
+ingress_default_access_log: "/var/log/ingress/traefik/access.log"
