@@ -1,0 +1,12 @@
+{{ ingress_default_access_log | dirname }}/*.log {
+  daily
+  rotate {{ IngressConfig.access.rotate | default(14) }}
+  missingok
+  notifempty
+  compress
+  delaycompress
+  dateext
+  postrotate
+    systemctl kill --signal=USR1 --kill-whom=main 'traefik-ingress@*.service' >/dev/null 2>&1 || true
+  endscript
+}

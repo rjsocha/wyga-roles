@@ -52,6 +52,26 @@
   notify:
     - traefik-ingress-restart
 
+- name: "Traefik Ingress / Config / Access log rotation ..."
+  template:
+    src: "traefik/logrotate"
+    dest: "{{ ingress_default_logrotate }}"
+    owner: root
+    group: root
+    mode: 0644
+  when: IngressConfig.access.log | default(false)
+
+- name: "Traefik Ingress / Config / Remove access log rotation ..."
+  file:
+    path: "{{ ingress_default_logrotate }}"
+    state: absent
+  when: not (IngressConfig.access.log | default(false))
+
+- name: "Traefik Ingress / Config / Remove package log rotation ..."
+  file:
+    path: /etc/logrotate.d/traefik-ingress
+    state: absent
+
 - name: "Traefik Ingress / Config / Runtime configuration ..."
   template:
     src: "traefik/runtime"
