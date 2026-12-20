@@ -8,7 +8,7 @@ log:
 
 {% if IngressConfig.access.log | default(false) %}
 accessLog:
-  filePath: "{{ ingress_default_access_log }}"
+  filePath: "{{ ingress_default_access_dir }}/access.{{ 'json' if (IngressConfig.access.format | default('json')) == 'json' else 'log' }}"
   format: "{{ IngressConfig.access.format | default('json') }}"
   fields:
     headers:

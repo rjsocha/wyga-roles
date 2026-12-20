@@ -1,3 +1,3 @@
 ingress_default_runtime_dir: "/etc/site/ingress"
-ingress_default_access_log: "/var/log/ingress/traefik/access.log"
+ingress_default_access_dir: "/var/log/ingress/traefik"
 ingress_default_logrotate: "/etc/logrotate.d/ingress-traefik"

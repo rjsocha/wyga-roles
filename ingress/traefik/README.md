@@ -428,7 +428,7 @@ file for Traefik).
 | key             | default                | meaning |
 |-----------------|------------------------|---------|
 | `log`           | `error`                | Traefik log level. |
-| `access.log`    | `false`                | `true` writes the access log to `/var/log/ingress/traefik/access.log` (directory from the `traefik-ingress` package, 3.8.3-2 or later; rotation from the role). Kept headers: `User-Agent`, `Referer`, `Origin`, `Sec-Fetch-Site`, `Sec-Fetch-Mode`, `X-Forwarded-For`, `X-Real-Ip`, `Content-Type`, `Accept`; `Authorization` and `Cookie` are logged as redacted (presence only). |
+| `access.log`    | `false`                | `true` writes the access log to `/var/log/ingress/traefik/access.json` (`access.log` for the `common` format) (directory from the `traefik-ingress` package, 3.8.3-2 or later; rotation from the role). Kept headers: `User-Agent`, `Referer`, `Origin`, `Sec-Fetch-Site`, `Sec-Fetch-Mode`, `X-Forwarded-For`, `X-Real-Ip`, `Content-Type`, `Accept`; `Authorization` and `Cookie` are logged as redacted (presence only). |
 | `access.format` | `json`                 | Access log format: `json` or `common`. |
 | `access.rotate` | `14`                   | Number of daily rotated access logs kept (`/etc/logrotate.d/ingress-traefik`). |
 | `runtime.path`  | `ingress_default_runtime_dir` | Directory for the rendered config. |

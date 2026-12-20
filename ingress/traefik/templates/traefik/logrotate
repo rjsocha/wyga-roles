@@ -1,4 +1,4 @@
-{{ ingress_default_access_log | dirname }}/*.log {
+{{ ingress_default_access_dir }}/*.json {{ ingress_default_access_dir }}/*.log {
   daily
   rotate {{ IngressConfig.access.rotate | default(14) }}
   missingok
