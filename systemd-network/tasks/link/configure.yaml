@@ -19,6 +19,10 @@
   include_tasks: "link/use.yaml"
   when: link_entry.use is defined
 
+- name: "Link rename ..."
+  include_tasks: "link/rename.yaml"
+  when: link_entry.rename is defined
+
 - name: "Configure wlan link ..."
   block:
     - name: "Configure wlan link ..."
@@ -97,3 +101,22 @@
       set_fact:
         networkd_managed_files: "{{ networkd_managed_files + [ '04-ether-policy.link' ] }}"
   when: link.template is defined and link.template == 'ether/policy/path'
+
+- name: "Configure rename link ..."
+  block:
+    - name: "Configure link ..."
+      template:
+        src: "network/link/generic"
+        dest: "/etc/systemd/network/03-rename-{{ link.from }}.link"
+        group: root
+        owner: root
+        mode: 0644
+      register: link_change
+      notify: update-initramfs
+    - name: "Update link changed status ..."
+      set_fact:
+        link_changed: "{{ link_changed or link_change.changed }}"
+    - name: "Mark configuration of link as managed ..."
+      set_fact:
+        networkd_managed_files: "{{ networkd_managed_files + [ '03-rename-' ~ link.from ~ '.link' ] }}"
+  when: link.template is defined and link.template == 'rename'

@@ -1,0 +1,37 @@
+---
+- name: "Verify link rename ..."
+  assert:
+    that:
+      - link_entry.use is not defined
+      - link_entry.rename is string
+      - >
+        link_entry.rename is in [ 'ether/policy/path', 'wlan/policy/kernel' ]
+        or link_entry.rename is regex('(?i)^mac/([a-f0-9]{2}:){5}[a-f0-9]{2}/[a-z0-9_-]{1,15}$')
+        or link_entry.rename is regex('^[a-z0-9@.+_-]{1,15}/[a-z0-9_-]{1,15}$')
+      - link_entry.keys() | difference(['rename', 'mtu', 'wol']) | length == 0
+    msg: "Unable to continue, link rename must be ether/policy/path, wlan/policy/kernel, mac/<MAC>/<name> or <name>/<name> (optional: mtu, wol) ..."
+
+- name: "Link rename (ether/policy/path) ..."
+  include_tasks: "use/link/ether-policy-path.yaml"
+  when: link_entry.rename == 'ether/policy/path'
+
+- name: "Link rename (wlan/policy/kernel) ..."
+  include_tasks: "use/link/wlan-policy-kernel.yaml"
+  when: link_entry.rename == 'wlan/policy/kernel'
+
+- name: "Link rename (policy) ..."
+  set_fact:
+    link: "{{ link | combine({'rename': omit}) }}"
+  when: link_entry.rename is in [ 'ether/policy/path', 'wlan/policy/kernel' ]
+
+- name: "Link rename (MAC) ..."
+  set_fact:
+    link: "{{ {'match': {'mac': link_entry.rename.split('/')[1]}, 'name': link_entry.rename.split('/')[2]} | combine(link_entry) | combine({'rename': omit}) }}"
+  when: link_entry.rename is regex('(?i)^mac/([a-f0-9]{2}:){5}[a-f0-9]{2}/')
+
+- name: "Link rename (predictable path name) ..."
+  set_fact:
+    link: "{{ {'template': 'rename', 'from': link_entry.rename.split('/')[0], 'match': {'property': 'ID_NET_NAME_PATH=' ~ link_entry.rename.split('/')[0]}, 'name': link_entry.rename.split('/')[1]} | combine(link_entry) | combine({'rename': omit}) }}"
+  when: >
+    link_entry.rename is not in [ 'ether/policy/path', 'wlan/policy/kernel' ]
+    and link_entry.rename is not regex('(?i)^mac/([a-f0-9]{2}:){5}[a-f0-9]{2}/')

@@ -64,3 +64,21 @@ GatewayOnLink=yes
 Metric={{ route.metric }}
 {% endif %}
 {% endfor %}
+{% for rule in interface.rule | default([]) %}
+
+[RoutingPolicyRule]
+Family={{ rule.family | default('ipv4') }}
+{% if rule.iif is defined %}
+IncomingInterface={{ rule.iif }}
+{% endif %}
+{% if rule.from is defined %}
+From={{ rule.from }}
+{% endif %}
+{% if rule.to is defined %}
+To={{ rule.to }}
+{% endif %}
+{% if rule.priority is defined %}
+Priority={{ rule.priority }}
+{% endif %}
+Table={{ rule.table }}
+{% endfor %}

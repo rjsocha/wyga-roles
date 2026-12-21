@@ -6,6 +6,9 @@ OriginalName={{ link.match.name }}
 {% if link.match.mac is defined %}
 PermanentMACAddress={{ link.match.mac | upper }}
 {% endif %}
+{% if link.match.property is defined %}
+Property={{ link.match.property }}
+{% endif %}
 {% if link.match.type is defined %}
 Type={{ link.match.type }}
 {% endif %}

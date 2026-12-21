@@ -35,7 +35,10 @@
       - instance.address | map('ansible.utils.ipaddr') | select | list | length == instance.address | length
       - instance.master.interface | default([]) is sequence
       - instance.master.interface | default([]) is not string
-    fail_msg: "setup.router.keepalived.instance: name, interface, id (1-255), priority (1-254), address (a list of addresses with prefix), optional master.interface (a list) ..."
+      - instance.excluded | default([]) is sequence
+      - instance.excluded | default([]) is not string
+      - instance.excluded | default([]) | map('ansible.utils.ipaddr') | select | list | length == instance.excluded | default([]) | length
+    fail_msg: "setup.router.keepalived.instance: name, interface, id (1-255), priority (1-254), address (a list of addresses with prefix), optional excluded (a list of addresses with prefix, not carried in VRRP adverts), optional master.interface (a list) ..."
     quiet: true
   loop: "{{ keepalived.instance }}"
   loop_control:
@@ -85,6 +88,10 @@
     loop_var: unmanaged
     label: "{{ unmanaged.path }}"
 
+- name: "keepalived / Interfaces pending reboot ..."
+  set_fact:
+    keepalived_deferred: "{{ keepalived.instance | map(attribute='interface') | intersect(network_pending_names | default([])) | length > 0 }}"
+
 - name: "keepalived / /etc/keepalived/keepalived.conf ..."
   template:
     src: keepalived/keepalived.conf
@@ -92,7 +99,7 @@
     owner: root
     group: root
     mode: "0640"
-    validate: keepalived --config-test --use-file=%s
+    validate: "{{ omit if keepalived_deferred else 'keepalived --config-test --use-file=%s' }}"
   notify: keepalived-reload
 
 - name: "keepalived / Service ..."
@@ -100,4 +107,4 @@
     name: keepalived
     enabled: true
     state: started
-  when: not ansible_check_mode
+  when: not ansible_check_mode and not keepalived_deferred

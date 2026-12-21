@@ -4,6 +4,10 @@
     link: "{{ link_entry }}"
   when: link_entry.use is not defined
 
+- name: "Link rename ..."
+  include_tasks: "link/rename.yaml"
+  when: link_entry.rename is defined
+
 - name: "Verify link configuration (use) ..."
   block:
     - name: "Verify used template ..."
@@ -24,7 +28,7 @@
   assert:
     that:
       - link.match is defined
-      - link.match.type is defined or link.match.mac is defined or link.match.name
+      - link.match.type is defined or link.match.mac is defined or link.match.property is defined or link.match.name
     msg: "Unable to continue, check interface configuration ..."
 
 - name: "Verify link configuration (type) ..."

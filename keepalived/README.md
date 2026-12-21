@@ -23,6 +23,7 @@ setup:
           priority: 100               # 1-254, highest wins
           advert: 1                   # advert_int in seconds, default 1
           address: [ 192.0.2.254/24 ]
+          excluded: [ "fd00::254/64" ]  # virtual_ipaddress_excluded (optional)
           master:
             interface: [ enp1s0 ]     # up only while MASTER (optional)
 ```
@@ -33,6 +34,9 @@ instance becomes MASTER and down on BACKUP, FAULT or STOP, through
 For a backup uplink - only the master holds the link. Give the interface
 `activation: manual` in `wyga/systemd-network`, so it stays down after
 boot until keepalived decides.
+
+`excluded`: addresses moved with the master but not carried in VRRP adverts,
+so one instance can hold both families (VRRPv3 adverts carry a single one).
 
 VRRP (IP protocol 112) must be accepted on `interface`; the `router`
 firewall profile accepts everything from its `lan` interfaces.

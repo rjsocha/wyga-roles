@@ -7,3 +7,27 @@
         or host.network.vlan is defined
         or host.network.tunnel is defined
         or host.network.interface is defined
+
+- name: "SYSTEMD / networkd / Interface names set by link files ..."
+  set_fact:
+    network_link_names: >-
+      {{ (host.network.link | default([]) | selectattr('rename', 'defined') | map(attribute='rename')
+          | reject('in', [ 'ether/policy/path', 'wlan/policy/kernel' ]) | map('regex_replace', '^.*/', '') | list)
+         + (host.network.link | default([]) | selectattr('name', 'defined') | map(attribute='name') | list) }}
+
+- name: "SYSTEMD / networkd / Present interfaces ..."
+  command: ls -1 /sys/class/net
+  register: network_present
+  changed_when: false
+  check_mode: false
+  when: network_link_names | length > 0
+
+- name: "SYSTEMD / networkd / Interface names pending reboot ..."
+  set_fact:
+    network_pending_names: "{{ network_link_names | unique | difference(network_present.stdout_lines | default([])) }}"
+
+- name: "SYSTEMD / networkd / Reboot required ..."
+  debug:
+    msg: "Interfaces {{ network_pending_names | join(', ') }} appear after reboot - configuration that refers to them is not validated until then"
+  changed_when: true
+  when: network_pending_names | length > 0

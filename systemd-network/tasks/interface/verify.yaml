@@ -215,6 +215,34 @@
     label: "ROUTE"
   when: interface.route is defined
 
+- name: "Verify interface.rule ..."
+  assert:
+    that:
+      - interface.method == 'static'
+      - interface.rule | type_debug == "list"
+    msg: "Unable to continue, interface.rule must be a list and is supported for static interfaces only ..."
+  when: interface.rule is defined
+
+- name: "Verify interface.rule entries ..."
+  assert:
+    that:
+      - rule is mapping
+      - rule.keys() | difference(['table', 'family', 'iif', 'from', 'to', 'priority']) == []
+      - rule.table is defined
+      - rule.table | string is regex('^[0-9]+$')
+      - rule.table | int > 0
+      - rule.family | default('ipv4') in [ 'ipv4', 'ipv6', 'both' ]
+      - rule.iif is not defined or rule.iif is regex('(?i)^([a-z0-9@.+_-]){1,16}$')
+      - rule.from is not defined or rule.from | ansible.utils.ipaddr('net') is not false
+      - rule.to is not defined or rule.to | ansible.utils.ipaddr('net') is not false
+      - rule.priority | default(0) | string is regex('^[0-9]+$')
+    msg: "'table' (number) is required, 'family' ipv4, ipv6 or both, 'iif' an interface name, 'from' and 'to' networks, 'priority' a number"
+  loop: "{{ interface.rule }}"
+  loop_control:
+    loop_var: rule
+    label: "RULE"
+  when: interface.rule is defined
+
 - name: "Verify interface.route without gateway ..."
   assert:
     that:

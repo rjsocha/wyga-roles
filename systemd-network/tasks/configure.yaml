@@ -10,14 +10,14 @@
       include_tasks: "link/verify.yaml"
       loop: "{{ host.network.link }}"
       loop_control:
-        label: "{{ link_entry.match.type | default('UNKNOWN') }}"
+        label: "{{ link_entry.rename | default(link_entry.use | default(link_entry.match.type | default('UNKNOWN'))) }}"
         loop_var: link_entry
 
     - name: "Configure links ..."
       include_tasks: "link/configure.yaml"
       loop: "{{ host.network.link }}"
       loop_control:
-        label: "{{ link_entry.match.type | default('UNKNOWN') }}"
+        label: "{{ link_entry.rename | default(link_entry.use | default(link_entry.match.type | default('UNKNOWN'))) }}"
         loop_var: link_entry
   when: host.network.link is defined
 
