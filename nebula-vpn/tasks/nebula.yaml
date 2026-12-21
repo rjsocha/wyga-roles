@@ -132,6 +132,14 @@
 #- debug:
 #    var: vpn_instance
 
+- name: "Keep unsafe networks of the families the node has an address in ..."
+  set_fact:
+    vpn_instance: >-
+      {{ vpn_instance | combine({'network': {'subnets':
+           (vpn_instance.network.subnets | reject('search', ':') | list if vpn_instance.ip | reject('search', ':') | list | length > 0 else [])
+           + (vpn_instance.network.subnets | select('search', ':') | list if vpn_instance.ip | select('search', ':') | list | length > 0 else [])
+         }}, recursive=true) }}
+
 - name: "Ensure /etc/site/vpn/{{ vpn_instance.name }} exists ..."
   file:
     state: directory
