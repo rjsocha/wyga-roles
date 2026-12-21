@@ -6,7 +6,7 @@
 - name: "Bird / Cast include as list ..."
   set_fact:
     bird_setup: "{{ bird_setup | combine({'include': [ bird_setup.include ]}) }}"
-  when: bird_setup.include is string
+  when: bird_setup.include is defined and bird_setup.include is string
 
 - name: "Bird / Verify include ..."
   assert:
