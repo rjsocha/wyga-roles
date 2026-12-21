@@ -1,720 +1,875 @@
-#!/bin/bash
+#!/usr/bin/python3 -B
 # Managed by the wyga/kvm-profile role - manual changes are lost on the next policy run.
 # Virtual machines of this host: create, start, stop, undefine, list.
-set -euo pipefail
-set -f
-export LC_ALL=C
-export LIBVIRT_DEFAULT_URI=qemu:///system
+import hashlib
+import os
+import re
+import subprocess
+import sys
+import time
+
+import libvirt
+
+os.environ['LC_ALL'] = 'C'
+os.environ['LIBVIRT_DEFAULT_URI'] = 'qemu:///system'
 
 # name  aliases  file in <storage>/template/cloud  os-variant
-IMAGES=(
-  "debian-13 debian,13 debian-13-cloud debian10"
-  "debian-12 12 debian-12-cloud debian10"
-  "ubuntu-26 ubuntu,26 ubuntu-26-cloud debian10"
-  "ubuntu-24 24 ubuntu-24-cloud debian10"
-  "ubuntu-22 22 ubuntu-22-cloud debian10"
-)
-DEFIMAGE=debian-13
-CLOUD="https://public.socha.it/cloud-image"
-CLOUDARCH=amd64
-CLOUDAGENT="CLOUD-IMAGE/1.0"
-DEFCPU=1
-DEFRAM=1024
-DEFSIZE=128
-NETWORK=default
-STORAGEFILE=/etc/site/kvm/storage
-PUBLICFILE=/etc/site/kvm/public
-QEMULOG=/var/log/libvirt/qemu
+IMAGES = [
+  ('debian-13', 'debian,13', 'debian-13-cloud', 'debian10'),
+  ('debian-12', '12', 'debian-12-cloud', 'debian10'),
+  ('ubuntu-26', 'ubuntu,26', 'ubuntu-26-cloud', 'debian10'),
+  ('ubuntu-24', '24', 'ubuntu-24-cloud', 'debian10'),
+  ('ubuntu-22', '22', 'ubuntu-22-cloud', 'debian10'),
+]
+DEFIMAGE = 'debian-13'
+CLOUD = 'https://public.socha.it/cloud-image'
+CLOUDARCH = 'amd64'
+CLOUDAGENT = 'CLOUD-IMAGE/1.0'
+DEFCPU = 1
+DEFRAM = 1024
+DEFSIZE = 128
+NETWORK = 'default'
+STORAGEFILE = '/etc/site/kvm/storage'
+PUBLICFILE = '/etc/site/kvm/public'
+QEMULOG = '/var/log/libvirt/qemu'
 
-ME="$(basename -- "$0")"
+ME = os.path.basename(sys.argv[0])
 
-colored() {
-  local fd="$1"
-  [[ -z ${NO_COLOR:-} ]] || return 1
-  case "${FLEET_COLOR:-}" in
-    always) return 0 ;;
-    never) return 1 ;;
-  esac
-  [[ -t ${fd} ]]
+STATES = {
+  libvirt.VIR_DOMAIN_NOSTATE: 'no state',
+  libvirt.VIR_DOMAIN_RUNNING: 'running',
+  libvirt.VIR_DOMAIN_BLOCKED: 'idle',
+  libvirt.VIR_DOMAIN_PAUSED: 'paused',
+  libvirt.VIR_DOMAIN_SHUTDOWN: 'in shutdown',
+  libvirt.VIR_DOMAIN_SHUTOFF: 'shut off',
+  libvirt.VIR_DOMAIN_CRASHED: 'crashed',
+  libvirt.VIR_DOMAIN_PMSUSPENDED: 'pmsuspended',
 }
 
-# The terminal is checked once, before the first $( ) where stdout is a pipe.
-COLOR1=""
-COLOR2=""
-colored 1 && COLOR1=1
-colored 2 && COLOR2=1
 
-paint() {
-  local style="$1" text="$2" fd="${3:-1}" on
-  [[ ${fd} == 2 ]] && on="${COLOR2}" || on="${COLOR1}"
-  if [[ -n ${on} ]]; then
-    printf '\e[%sm%s\e[0m' "${style}" "${text}"
-  else
-    printf '%s' "${text}"
-  fi
-}
+def colored(fd):
+  if os.environ.get('NO_COLOR'):
+    return False
+  fleet = os.environ.get('FLEET_COLOR', '')
+  if fleet == 'always':
+    return True
+  if fleet == 'never':
+    return False
+  return os.isatty(fd)
 
-error() {
-  printf '%s %s\n' "$(paint '1;31' 'error:' 2)" "$*" >&2
-}
 
-die() {
-  error "$@"
-  exit 1
-}
+COLOR1 = colored(1)
+COLOR2 = colored(2)
 
-usage() {
-  local c='1;33' d='36'
-  cat <<EOF
-$(paint "$c" "${ME}") - virtual machines of this host
 
-  $(paint "$c" "${ME} +<name>") [options]             create a machine (create)
-  $(paint "$c" "${ME} -<name>") [-<name>...]          undefine, the disk stays (undefine)
-  $(paint "$c" "${ME} --<name>") [--<name>...]        remove the disk of an undefined machine (purge)
+def paint(style, text, fd=1):
+  on = COLOR2 if fd == 2 else COLOR1
+  return f'\033[{style}m{text}\033[0m' if on else text
 
-  $(paint "$c" "${ME} create") <name> [options]
-  $(paint "$c" "${ME} start|stop|shutdown|force-stop|status") <name>...
-  $(paint "$c" "${ME} undefine|purge|protect|unprotect") <name>...
-  $(paint "$c" "${ME} list|ls|l") [--no-trunc] [pattern]
-  $(paint "$c" "${ME} list-ip|list-np|public|images")
-  $(paint "$c" "${ME} ip|console") <name>
 
-  $(paint "$d" "stop")      shuts the guest down (same as $(paint "$d" "shutdown")), $(paint "$d" "force-stop") powers off at once
-  $(paint "$d" "protect")   blocks stop, shutdown, force-stop, undefine and purge
+def esc(code):
+  return f'\033[{code}m' if COLOR1 else ''
+
+
+def error(msg):
+  print(f"{paint('1;31', 'error:', 2)} {msg}", file=sys.stderr)
+
+
+def die(msg):
+  error(msg)
+  sys.exit(1)
+
+
+def usage():
+  c, d = '1;33', '36'
+  return f"""{paint(c, ME)} - virtual machines of this host
+
+  {paint(c, ME + ' +<name>')} [options]             create a machine (create)
+  {paint(c, ME + ' -<name>')} [-<name>...]          undefine, the disk stays (undefine)
+  {paint(c, ME + ' --<name>')} [--<name>...]        remove the disk of an undefined machine (purge)
+
+  {paint(c, ME + ' create')} <name> [options]
+  {paint(c, ME + ' start|stop|shutdown|force-stop|status')} <name>...
+  {paint(c, ME + ' undefine|purge|protect|unprotect')} <name>...
+  {paint(c, ME + ' list|ls|l')} [--no-trunc] [pattern]
+  {paint(c, ME + ' list-ip|list-np|public|images')}
+  {paint(c, ME + ' ip|console')} <name>
+
+  {paint(d, 'stop')}      shuts the guest down (same as {paint(d, 'shutdown')}), {paint(d, 'force-stop')} powers off at once
+  {paint(d, 'protect')}   blocks stop, shutdown, force-stop, undefine and purge
 
   create options:
-    $(paint "$d" "image:")<name|alias>    image from the table ($(paint "$d" "${ME} images")), default ${DEFIMAGE}
-    $(paint "$d" "cpu:")<count>           cores, default ${DEFCPU}
-    $(paint "$d" "ram:")<size>            GB below 128, MB from 128, default ${DEFRAM} MB
-    $(paint "$d" "size:")<GB>             disk 4-2048 GB (also $(paint "$d" "disk:")), default ${DEFSIZE}
-    $(paint "$d" "public:")<address>      public address from ${PUBLICFILE} ($(paint "$d" "${ME} public"))
-    $(paint "$d" "mac:")<mac>             interface on the public bridge with this MAC
-    $(paint "$d" "if:1")                  no second interface in the internal network
-    $(paint "$d" "bridge:")<bridge>       first interface on this bridge instead of network ${NETWORK}
-    $(paint "$d" "+bridge:")<bridge>      additional interface on a bridge
-    $(paint "$d" "fw:")bios|uefi          firmware (also $(paint "$d" "firmware:")), default bios
-    $(paint "$d" "vsock:")on|off|<cid>    vsock device (ssh vsock/<cid> from the host), default on (CID from libvirt)
-    $(paint "$d" "explain:on")            print the commands, do nothing
-EOF
-}
+    {paint(d, 'image:')}<name|alias>    image from the table ({paint(d, ME + ' images')}), default {DEFIMAGE}
+    {paint(d, 'cpu:')}<count>           cores, default {DEFCPU}
+    {paint(d, 'ram:')}<size>            GB below 128, MB from 128, default {DEFRAM} MB
+    {paint(d, 'size:')}<GB>             disk 4-2048 GB (also {paint(d, 'disk:')}), default {DEFSIZE}
+    {paint(d, 'public:')}<address>      public address from {PUBLICFILE} ({paint(d, ME + ' public')})
+    {paint(d, 'mac:')}<mac>             interface on the public bridge with this MAC
+    {paint(d, 'if:1')}                  no second interface in the internal network
+    {paint(d, 'bridge:')}<bridge>       first interface on this bridge instead of network {NETWORK}
+    {paint(d, '+bridge:')}<bridge>      additional interface on a bridge
+    {paint(d, 'fw:')}bios|uefi          firmware (also {paint(d, 'firmware:')}), default bios
+    {paint(d, 'vsock:')}on|off|<cid>    vsock device (ssh vsock/<cid> from the host), default on (CID from libvirt)
+    {paint(d, 'explain:on')}            print the commands, do nothing"""
 
-storage() {
-  local line
-  if [[ -r ${STORAGEFILE} ]]; then
-    while read -r line; do
-      [[ -z ${line} || ${line} == \#* ]] && continue
-      printf '%s' "${line}"
-      return
-    done < "${STORAGEFILE}"
-  fi
-  printf '/storage/vm'
-}
 
-STORAGE="$(storage)"
-INSTANCE="${STORAGE}/instance"
-TEMPLATE="${STORAGE}/template/cloud"
-LOGDIR="${STORAGE}/log"
-PUBDIR="${STORAGE}/network/public"
+def storage():
+  try:
+    with open(STORAGEFILE) as f:
+      for line in f:
+        line = line.strip()
+        if line and not line.startswith('#'):
+          return line
+  except OSError:
+    pass
+  return '/storage/vm'
 
-PUBBRIDGE=""
-PUBGW=""
-PUBADDRS=()
-declare -A PUBMAC=()
-if [[ -r ${PUBLICFILE} ]]; then
-  while read -r first second _; do
-    [[ -z ${first} || ${first} == \#* ]] && continue
-    if [[ ${first} == bridge ]]; then
-      PUBBRIDGE="${second}"
-    elif [[ ${first} == gateway ]]; then
-      PUBGW="${second}"
-    else
-      PUBADDRS+=("${first}")
-      PUBMAC["${first}"]="${second:-}"
-    fi
-  done < "${PUBLICFILE}"
-fi
 
-log() {
-  local who="${SUDO_USER:-root}"
-  [[ -d ${LOGDIR} ]] || return 0
-  ( umask 077
-    printf '[%s] %-24.24s %s\n' "$(date -R)" "${who}" "$*" >> "${LOGDIR}/operations.$(date +%Y%m)" )
-}
+STORAGE = storage()
+INSTANCE = f'{STORAGE}/instance'
+TEMPLATE = f'{STORAGE}/template/cloud'
+LOGDIR = f'{STORAGE}/log'
+PUBDIR = f'{STORAGE}/network/public'
+
+PUBBRIDGE = ''
+PUBGW = ''
+PUBADDRS = []
+PUBMAC = {}
+try:
+  with open(PUBLICFILE) as f:
+    for line in f:
+      fields = line.split()
+      if not fields or fields[0].startswith('#'):
+        continue
+      first, second = fields[0], fields[1] if len(fields) > 1 else ''
+      if first == 'bridge':
+        PUBBRIDGE = second
+      elif first == 'gateway':
+        PUBGW = second
+      else:
+        PUBADDRS.append(first)
+        PUBMAC[first] = second
+except OSError:
+  pass
+
+CONN = None
+
+
+def conn():
+  global CONN
+  if CONN is None:
+    libvirt.registerErrorHandler(lambda ctx, err: None, None)
+    try:
+      CONN = libvirt.open('qemu:///system')
+    except libvirt.libvirtError as e:
+      die(f'libvirt: {e.get_error_message()}')
+  return CONN
+
+
+def domain(name):
+  try:
+    return conn().lookupByName(name)
+  except libvirt.libvirtError:
+    return None
+
+
+def log(msg):
+  if not os.path.isdir(LOGDIR):
+    return
+  who = os.environ.get('SUDO_USER', 'root')
+  now = time.localtime()
+  old = os.umask(0o077)
+  try:
+    with open(f"{LOGDIR}/operations.{time.strftime('%Y%m', now)}", 'a') as f:
+      f.write(f"[{time.strftime('%a, %d %b %Y %H:%M:%S %z', now)}] {who[:24]:<24} {msg}\n")
+  finally:
+    os.umask(old)
+
 
 # Last error line of virsh/qemu-img without the "error: " prefix.
-reason() {
-  local line last=""
-  while IFS= read -r line; do
-    [[ -n ${line} ]] && last="${line#error: }"
-  done <<< "$1"
-  printf '%s' "${last}"
-}
+def reason(output):
+  last = ''
+  for line in output.splitlines():
+    if line:
+      last = line[7:] if line.startswith('error: ') else line
+  return last
 
-checkname() {
-  [[ $1 =~ ^[a-z0-9][a-z0-9.-]*$ ]] || { error "incorrect vm specification..."; return 1; }
-}
 
-exists() {
-  virsh dominfo "$1" &>/dev/null
-}
+def checkname(name):
+  if re.fullmatch(r'[a-z0-9][a-z0-9.-]*', name):
+    return True
+  error('incorrect vm specification...')
+  return False
 
-state() {
-  virsh domstate "$1" 2>/dev/null || true
-}
+
+def exists(name):
+  return domain(name) is not None
+
+
+def state(name, dom=None):
+  dom = dom or domain(name)
+  if dom is None:
+    return ''
+  try:
+    return STATES.get(dom.state()[0], 'no state')
+  except libvirt.libvirtError:
+    return ''
+
 
 # Markers <storage>/network/public/<address> hold the machine name: the address is taken while its disk exists.
-publicowners() {
-  local file
-  [[ -d ${PUBDIR} ]] || return 0
-  while IFS= read -r file; do
-    printf '%s %s\n' "${file}" "$(< "${PUBDIR}/${file}")"
-  done < <(find "${PUBDIR}" -mindepth 1 -maxdepth 1 -type f -printf '%f\n')
-}
+def publicowners():
+  owners = []
+  if not os.path.isdir(PUBDIR):
+    return owners
+  for entry in os.scandir(PUBDIR):
+    if entry.is_file(follow_symlinks=False):
+      with open(entry.path) as f:
+        owners.append((entry.name, f.read().strip()))
+  return owners
 
-protected() {
-  [[ -f ${INSTANCE}/$1.vm.protect ]]
-}
 
-# run <name> <operation> <before> <after> <command...>
-run() {
-  local name="$1" op="$2" before="$3" after="$4" output
-  shift 4
-  log "${name} ${before}"
-  if output="$("$@" 2>&1)"; then
-    log "${name} ${after}"
-    return 0
-  fi
-  log "${name} ${op} FAILED: $(reason "${output}")"
-  printf '%s\n' "${output}" >&2
-  return 1
-}
+def protected(name):
+  return os.path.isfile(f'{INSTANCE}/{name}.vm.protect')
 
-image() {
-  local want="$1" entry name short file variant
-  for entry in "${IMAGES[@]}"; do
-    read -r name short file variant <<< "${entry}"
-    if [[ ${want} == "${name}" || ,${short}, == *,"${want}",* ]]; then
-      IMGNAME="${name}" IMGFILE="${TEMPLATE}/${file}" IMGVARIANT="${variant}"
-      return 0
-    fi
-  done
-  return 1
-}
+
+# run <name> <operation> <before> <after> <callable> - the callable returns None or raises with the error text.
+def run(name, op, before, after, action):
+  log(f'{name} {before}')
+  try:
+    action()
+  except (libvirt.libvirtError, OSError, RuntimeError) as e:
+    output = e.get_error_message() if isinstance(e, libvirt.libvirtError) else str(e)
+    log(f'{name} {op} FAILED: {reason(output)}')
+    print(f'error: {output}', file=sys.stderr)
+    return False
+  log(f'{name} {after}')
+  return True
+
+
+def image(want):
+  for name, short, file, variant in IMAGES:
+    if want == name or want in short.split(','):
+      return name, f'{TEMPLATE}/{file}', variant
+  return None
+
+
+def curl(*args):
+  return subprocess.run(['curl', '--retry', '4', '--connect-timeout', '10', '-A', CLOUDAGENT, *args],
+                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+
 
 # fetch <file> - the image from the cloud, downloaded again when its .md marker changes.
-fetch() {
-  local file="$1" path="${TEMPLATE}/$1" url="${CLOUD}/${CLOUDARCH}/$1" remote
-  if ! remote="$(curl --retry 4 --connect-timeout 10 -A "${CLOUDAGENT}" -sf "${url}.md")"; then
-    [[ -r ${path} ]] && return 0
-    die "image ${file}: unable to reach ${CLOUD}"
-  fi
-  if [[ -s ${path} && -s ${path}.md && $(< "${path}.md") == "${remote}" ]]; then
-    return 0
-  fi
-  log "image ${file} downloading"
-  rm -f -- "${path}.download"
-  if ! curl --retry 4 --connect-timeout 10 -A "${CLOUDAGENT}" -sfo "${path}.download" "${url}.zst"; then
-    rm -f -- "${path}.download"
-    log "image ${file} download FAILED"
-    die "image ${file}: download failed"
-  fi
-  mv -f -- "${path}.download" "${path}.zst"
-  zstd --decompress --quiet --force --rm "${path}.zst" || die "image ${file}: unable to decompress"
-  chmod 0600 -- "${path}"
-  printf '%s' "${remote}" > "${path}.md"
-  chmod 0600 -- "${path}.md"
-  log "image ${file} downloaded"
-}
+def fetch(file):
+  path = f'{TEMPLATE}/{file}'
+  url = f'{CLOUD}/{CLOUDARCH}/{file}'
+  r = curl('-sf', f'{url}.md')
+  if r.returncode != 0:
+    if os.access(path, os.R_OK):
+      return
+    die(f'image {file}: unable to reach {CLOUD}')
+  remote = r.stdout.rstrip('\n')
+  try:
+    if os.path.getsize(path) > 0 and os.path.getsize(f'{path}.md') > 0:
+      with open(f'{path}.md') as f:
+        if f.read().rstrip('\n') == remote:
+          return
+  except OSError:
+    pass
+  log(f'image {file} downloading')
+  if os.path.exists(f'{path}.download'):
+    os.unlink(f'{path}.download')
+  if curl('-sfo', f'{path}.download', f'{url}.zst').returncode != 0:
+    if os.path.exists(f'{path}.download'):
+      os.unlink(f'{path}.download')
+    log(f'image {file} download FAILED')
+    die(f'image {file}: download failed')
+  os.replace(f'{path}.download', f'{path}.zst')
+  if subprocess.run(['zstd', '--decompress', '--quiet', '--force', '--rm', f'{path}.zst']).returncode != 0:
+    die(f'image {file}: unable to decompress')
+  os.chmod(path, 0o600)
+  with open(f'{path}.md', 'w') as f:
+    f.write(remote)
+  os.chmod(f'{path}.md', 0o600)
+  log(f'image {file} downloaded')
 
-imgformat() {
-  qemu-img info -- "$1" 2>/dev/null | awk -F': ' '/^file format:/ {print $2; exit}'
-}
 
-ipint() {
-  local IFS=. a b c d
-  read -r a b c d <<< "$1"
-  printf '%s' $(( (a << 24) + (b << 16) + (c << 8) + d ))
-}
+def imgformat(path):
+  r = subprocess.run(['qemu-img', 'info', '--', path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+  for line in r.stdout.splitlines():
+    if line.startswith('file format: '):
+      return line.split(': ', 1)[1]
+  return ''
+
+
+def ipint(ip):
+  a, b, c, d = (int(x) for x in ip.split('.'))
+  return (a << 24) + (b << 16) + (c << 8) + d
+
 
 # within <address> <network>... - the IPv4 address is in one of the networks.
-within() {
-  local ip net bits
-  ip="$(ipint "$1")"
-  shift
-  for net in "$@"; do
-    bits="${net#*/}"
-    if (( ((ip ^ $(ipint "${net%/*}")) >> (32 - bits)) == 0 )); then
-      return 0
-    fi
-  done
-  return 1
-}
+def within(ip, *nets):
+  value = ipint(ip)
+  for net in nets:
+    addr, bits = net.split('/')
+    if ((value ^ ipint(addr)) >> (32 - int(bits))) == 0:
+      return True
+  return False
 
-# Addresses from the guest agent; the second argument selects the family (default ipv4).
-agentaddresses() {
-  virsh domifaddr "$1" --source agent 2>/dev/null \
-    | awk -v family="^(${2:-ipv4})\$" 'NR > 2 && $3 ~ family {sub(/\/.*/, "", $4); print $4}'
-}
+
+def interfaceaddresses(dom, source):
+  try:
+    ifaces = dom.interfaceAddresses(source)
+  except libvirt.libvirtError:
+    return []
+  out = []
+  for iface in ifaces.values():
+    for addr in iface.get('addrs') or []:
+      family = 'ipv4' if addr['type'] == libvirt.VIR_IP_ADDR_TYPE_IPV4 else 'ipv6'
+      out.append((family, addr['addr']))
+  return out
+
+
+# Addresses from the guest agent; families selects ipv4 and/or ipv6 (default ipv4).
+def agentaddresses(dom, families=('ipv4',)):
+  return [addr for family, addr in interfaceaddresses(dom, libvirt.VIR_DOMAIN_INTERFACE_ADDRESSES_SRC_AGENT) if family in families]
+
 
 # Address of the machine in the internal network: from the DHCP lease, then from the guest agent.
-address() {
-  local addr
-  addr="$(virsh domifaddr "$1" --source lease 2>/dev/null \
-    | awk 'NR > 2 && $3 == "ipv4" {sub(/\/.*/, "", $4); print $4; exit}')"
-  if [[ -z ${addr} ]]; then
-    while read -r addr; do
-      [[ -n ${addr} && ! -v PUBMAC[${addr}] ]] || continue
-      within "${addr}" 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 && continue
-      break
-    done < <(agentaddresses "$1")
-  fi
-  printf '%s' "${addr}"
-}
+def address(name):
+  dom = domain(name)
+  if dom is None:
+    return ''
+  for family, addr in interfaceaddresses(dom, libvirt.VIR_DOMAIN_INTERFACE_ADDRESSES_SRC_LEASE):
+    if family == 'ipv4':
+      return addr
+  for addr in agentaddresses(dom):
+    if not addr or addr in PUBMAC:
+      continue
+    if within(addr, '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16'):
+      continue
+    return addr
+  return ''
 
-esc() {
-  [[ -z ${COLOR1} ]] || printf '\e[%sm' "$1"
-}
 
-# Color of an address in the machine list; a skipped address is not listed.
-ipcolor() {
-  local ip="${1,,}"
-  if [[ ${ip} == *:* ]]; then
-    case "${ip}" in
-      ::1|fe[89ab]*:*) return 1 ;;
-      [23]*) printf '1;35' ;;
-      *) printf '1;36' ;;
-    esac
-    return 0
-  fi
-  within "${ip}" 192.168.0.0/16 172.16.0.0/12 127.0.0.0/8 254.254.254.254/32 100.100.100.100/32 && return 1
-  if within "${ip}" 198.18.0.0/15; then
-    printf '1;31'
-  elif within "${ip}" 240.0.0.0/4; then
-    printf '33'
-  elif within "${ip}" 100.64.0.0/10 10.0.0.0/8 25.200.0.0/18; then
-    printf '1;36'
-  else
-    printf '31'
-  fi
-}
+# Color of an address in the machine list; a skipped address (None) is not listed.
+def ipcolor(ip):
+  ip = ip.lower()
+  if ':' in ip:
+    if ip == '::1' or re.match(r'fe[89ab].*:', ip):
+      return None
+    return '1;35' if ip[0] in '23' else '1;36'
+  if within(ip, '192.168.0.0/16', '172.16.0.0/12', '127.0.0.0/8', '254.254.254.254/32', '100.100.100.100/32'):
+    return None
+  if within(ip, '198.18.0.0/15'):
+    return '1;31'
+  if within(ip, '240.0.0.0/4'):
+    return '33'
+  if within(ip, '100.64.0.0/10', '10.0.0.0/8', '25.200.0.0/18'):
+    return '1;36'
+  return '31'
+
 
 # Command ready to paste: an argument with a shell special character goes in single quotes.
-shell() {
-  local arg out=()
-  for arg in "$@"; do
-    if [[ ${arg} =~ ^[A-Za-z0-9_@%+=:,./-]+$ ]]; then
-      out+=("${arg}")
-    else
-      out+=("'${arg//\'/\'\\\'\'}'")
-    fi
-  done
-  printf '%s\n' "${out[*]}"
-}
+def shell(*args):
+  out = []
+  for arg in args:
+    if re.fullmatch(r'[A-Za-z0-9_@%+=:,./-]+', arg):
+      out.append(arg)
+    else:
+      out.append("'" + arg.replace("'", "'\\''") + "'")
+  return ' '.join(out)
+
 
 # An instance directory with the i flag stops the creation; a failed lsattr read does not block.
-immutable() {
-  local attrs
-  attrs="$(lsattr -d "${INSTANCE}" 2>/dev/null)" || return 0
-  [[ ${attrs%% *} != *i* ]] || die "${INSTANCE} is immutable, can't create new virtual machine"
-}
+def immutable():
+  r = subprocess.run(['lsattr', '-d', INSTANCE], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+  if r.returncode != 0:
+    return
+  if 'i' in r.stdout.split(' ', 1)[0]:
+    die(f"{INSTANCE} is immutable, can't create new virtual machine")
 
-cmdcreate() {
-  local name="${1:-}" arg value cpu="${DEFCPU}" ram="${DEFRAM}" size="${DEFSIZE}" img="${DEFIMAGE}"
-  local mac="" bridge="" onlyone="" fw=bios explain="" extra=() opts=() tap n disk public=""
-  local vsock="cid.auto=yes"
-  [[ -n ${name} ]] || die "missing name..."
-  name="${name,,}"
-  checkname "${name}" || exit 1
-  shift
-  for arg in "$@"; do
-    value="${arg#*:}"
-    case "${arg,,}" in
-      image:*) img="${value,,}" ;;
-      cpu:*)
-        [[ ${value} =~ ^[1-9][0-9]*$ ]] || die "incorrect CPU count!"
-        cpu="${value}" ;;
-      ram:*)
-        [[ ${value} =~ ^[1-9][0-9]*$ ]] || die "incorrect RAM size!"
-        if (( value < 128 )); then ram=$(( value << 10 )); else ram="${value}"; fi ;;
-      size:*|disk:*|disc:*)
-        [[ ${value} =~ ^[0-9]+$ ]] || die "incorrect STORAGE size!"
-        (( value >= 4 )) || die "STORAGE size too small!"
-        (( value <= 2048 )) || die "STORAGE size too large!"
-        size="${value}" ;;
-      public:*)
-        [[ -v PUBMAC[${value}] ]] || die "unknown public address"
-        [[ -n ${PUBBRIDGE} ]] || die "no bridge line in ${PUBLICFILE}"
-        mac="${PUBMAC[${value}]}"
-        public="${value}"
-        bridge="${PUBBRIDGE}" ;;
-      mac:*)
-        [[ ${value^^} =~ ^([0-9A-F]{2}:){5}[0-9A-F]{2}$ ]] || die "incorrect MAC address!"
-        [[ -n ${PUBBRIDGE} ]] || die "no bridge line in ${PUBLICFILE}"
-        mac="${value}"
-        bridge="${PUBBRIDGE}" ;;
-      if:1|if:one) onlyone=1 ;;
-      bridge:*) bridge="${value}" ;;
-      +bridge:*) extra+=("${value}") ;;
-      fw:bios|firmware:bios) fw=bios ;;
-      fw:uefi|fw:efi|firmware:uefi|firmware:efi) fw=uefi ;;
-      vsock:on) vsock="cid.auto=yes" ;;
-      vsock:off) vsock="" ;;
-      vsock:*)
-        [[ ${value} =~ ^[1-9][0-9]*$ ]] && (( value > 2 )) || die "incorrect vsock CID (3 and up)!"
-        vsock="cid.auto=no,cid.address=${value}" ;;
-      explain:on) explain=1 ;;
-      *) die "unsupported option ${arg}" ;;
-    esac
-  done
 
-  image "${img}" || die "unknown image selected"
-  disk="${INSTANCE}/${name}.vm"
+def cmdcreate(args):
+  if not args or not args[0]:
+    die('missing name...')
+  name = args[0].lower()
+  if not checkname(name):
+    sys.exit(1)
+  cpu, ram, size, img = DEFCPU, DEFRAM, DEFSIZE, DEFIMAGE
+  mac = bridge = public = ''
+  onlyone = explain = False
+  fw = 'bios'
+  extra = []
+  vsock = 'cid.auto=yes'
+  for arg in args[1:]:
+    value = arg.split(':', 1)[1] if ':' in arg else arg
+    low = arg.lower()
+    if low.startswith('image:'):
+      img = value.lower()
+    elif low.startswith('cpu:'):
+      if not re.fullmatch(r'[1-9][0-9]*', value):
+        die('incorrect CPU count!')
+      cpu = int(value)
+    elif low.startswith('ram:'):
+      if not re.fullmatch(r'[1-9][0-9]*', value):
+        die('incorrect RAM size!')
+      ram = int(value) << 10 if int(value) < 128 else int(value)
+    elif low.startswith(('size:', 'disk:', 'disc:')):
+      if not re.fullmatch(r'[0-9]+', value):
+        die('incorrect STORAGE size!')
+      if int(value) < 4:
+        die('STORAGE size too small!')
+      if int(value) > 2048:
+        die('STORAGE size too large!')
+      size = int(value)
+    elif low.startswith('public:'):
+      if value not in PUBMAC:
+        die('unknown public address')
+      if not PUBBRIDGE:
+        die(f'no bridge line in {PUBLICFILE}')
+      mac, public, bridge = PUBMAC[value], value, PUBBRIDGE
+    elif low.startswith('mac:'):
+      if not re.fullmatch(r'([0-9A-F]{2}:){5}[0-9A-F]{2}', value.upper()):
+        die('incorrect MAC address!')
+      if not PUBBRIDGE:
+        die(f'no bridge line in {PUBLICFILE}')
+      mac, bridge = value, PUBBRIDGE
+    elif low in ('if:1', 'if:one'):
+      onlyone = True
+    elif low.startswith('bridge:'):
+      bridge = value
+    elif low.startswith('+bridge:'):
+      extra.append(value)
+    elif low in ('fw:bios', 'firmware:bios'):
+      fw = 'bios'
+    elif low in ('fw:uefi', 'fw:efi', 'firmware:uefi', 'firmware:efi'):
+      fw = 'uefi'
+    elif low == 'vsock:on':
+      vsock = 'cid.auto=yes'
+    elif low == 'vsock:off':
+      vsock = ''
+    elif low.startswith('vsock:'):
+      if not re.fullmatch(r'[1-9][0-9]*', value) or int(value) <= 2:
+        die('incorrect vsock CID (3 and up)!')
+      vsock = f'cid.auto=no,cid.address={value}'
+    elif low == 'explain:on':
+      explain = True
+    else:
+      die(f'unsupported option {arg}')
 
-  tap="$(printf '%s' "${name}" | md5sum)"
-  tap="vm-${tap:22:10}"
-  n=1
-  if [[ -n ${bridge} ]]; then
-    opts+=(--network "bridge=${bridge},model=virtio${mac:+,mac=${mac^^}},target=${tap}-${n}")
-    (( n++ ))
-    if [[ ${bridge} == "${PUBBRIDGE}" && -n ${PUBBRIDGE} && -z ${onlyone} ]]; then
-      opts+=(--network "network=${NETWORK},model=virtio,target=${tap}-${n}")
-      (( n++ ))
-    fi
-  else
-    opts+=(--network "network=${NETWORK},model=virtio,target=${tap}-${n}")
-    (( n++ ))
-  fi
-  for arg in "${extra[@]}"; do
-    opts+=(--network "bridge=${arg},model=virtio,target=${tap}-${n}")
-    (( n++ ))
-  done
-  [[ ${fw} == uefi ]] && opts+=(--boot uefi)
-  [[ -n ${vsock} ]] && opts+=(--vsock "${vsock}")
+  found = image(img)
+  if found is None:
+    die('unknown image selected')
+  imgname, imgfile, imgvariant = found
+  disk = f'{INSTANCE}/{name}.vm'
 
-  local install=(virt-install --name "${name}" --os-variant "${IMGVARIANT}"
-    --memory "${ram}" --vcpus "sockets=1,threads=1,cores=${cpu}"
-    --disk "path=${disk},format=qcow2,bus=virtio,cache=writeback"
-    --metadata "title=${name} (${IMGNAME}@${fw^^})"
-    --graphics spice,image.compression=auto_glz
-    --channel unix,target_type=virtio,name=org.qemu.guest_agent.0
-    --cpu mode=host-passthrough --hvm --virt-type kvm
-    --noautoconsole --import --quiet "${opts[@]}")
+  tap = 'vm-' + hashlib.md5(name.encode()).hexdigest()[22:32]
+  opts = []
+  n = 1
+  if bridge:
+    opts += ['--network', f"bridge={bridge},model=virtio{',mac=' + mac.upper() if mac else ''},target={tap}-{n}"]
+    n += 1
+    if bridge == PUBBRIDGE and PUBBRIDGE and not onlyone:
+      opts += ['--network', f'network={NETWORK},model=virtio,target={tap}-{n}']
+      n += 1
+  else:
+    opts += ['--network', f'network={NETWORK},model=virtio,target={tap}-{n}']
+    n += 1
+  for br in extra:
+    opts += ['--network', f'bridge={br},model=virtio,target={tap}-{n}']
+    n += 1
+  if fw == 'uefi':
+    opts += ['--boot', 'uefi']
+  if vsock:
+    opts += ['--vsock', vsock]
 
-  if [[ -n ${explain} ]]; then
-    {
-      shell lsattr -d "${INSTANCE}"
-      shell qemu-img convert -q -O qcow2 "${IMGFILE}" "${disk}"
-      shell chmod 0600 -- "${disk}"
-      shell qemu-img resize -q "${disk}" "${size}G"
-      shell "${install[@]}"
-      shell virsh autostart "${name}"
-    } >&2
-    immutable
-    return 0
-  fi
+  install = ['virt-install', '--name', name, '--os-variant', imgvariant,
+             '--memory', str(ram), '--vcpus', f'sockets=1,threads=1,cores={cpu}',
+             '--disk', f'path={disk},format=qcow2,bus=virtio,cache=writeback',
+             '--metadata', f'title={name} ({imgname}@{fw.upper()})',
+             '--graphics', 'spice,image.compression=auto_glz',
+             '--channel', 'unix,target_type=virtio,name=org.qemu.guest_agent.0',
+             '--cpu', 'mode=host-passthrough', '--hvm', '--virt-type', 'kvm',
+             '--noautoconsole', '--import', '--quiet', *opts]
 
-  exists "${name}" && die "instance ${name} already exists..."
-  [[ -e ${disk} ]] && die "disk ${disk} already exists (${ME} --${name} removes it)"
-  if [[ -n ${public} ]]; then
-    [[ -d ${PUBDIR} ]] || die "directory ${PUBDIR} missing (role wyga/kvm-profile)"
-    [[ ! -e ${PUBDIR}/${public} ]] || die "public address ${public} is used by $(< "${PUBDIR}/${public}")"
-  fi
-  immutable
-  fetch "${IMGFILE##*/}"
-  local fmt
-  fmt="$(imgformat "${IMGFILE}")"
-  [[ -n ${fmt} ]] || die "image ${IMGFILE}: unknown format"
+  if explain:
+    for cmd in (['lsattr', '-d', INSTANCE],
+                ['qemu-img', 'convert', '-q', '-O', 'qcow2', imgfile, disk],
+                ['chmod', '0600', '--', disk],
+                ['qemu-img', 'resize', '-q', disk, f'{size}G'],
+                install,
+                ['virsh', 'autostart', name]):
+      print(shell(*cmd), file=sys.stderr)
+    immutable()
+    return
 
-  local output
-  log "${name} creating ${cpu}/${ram}/${IMGNAME}/${size}G"
-  if ! output="$( { qemu-img convert -q -f "${fmt}" -O qcow2 "${IMGFILE}" "${disk}" \
-        && chmod 0600 -- "${disk}" \
-        && { [[ -z ${public} ]] || printf '%s\n' "${name}" > "${PUBDIR}/${public}"; } \
-        && qemu-img resize -q "${disk}" "${size}G" \
-        && "${install[@]}" \
-        && virsh autostart "${name}" >/dev/null; } 2>&1 )"; then
-    log "${name} create FAILED: $(reason "${output}")"
-    die "${name}: create: $(reason "${output}")"
-  fi
-  log "${name} created ${cpu}/${ram}/${IMGNAME}/${size}G"
+  if exists(name):
+    die(f'instance {name} already exists...')
+  if os.path.lexists(disk):
+    die(f'disk {disk} already exists ({ME} --{name} removes it)')
+  if public:
+    if not os.path.isdir(PUBDIR):
+      die(f'directory {PUBDIR} missing (role wyga/kvm-profile)')
+    marker = f'{PUBDIR}/{public}'
+    if os.path.lexists(marker):
+      with open(marker) as f:
+        die(f'public address {public} is used by {f.read().strip()}')
+  immutable()
+  fetch(os.path.basename(imgfile))
+  fmt = imgformat(imgfile)
+  if not fmt:
+    die(f'image {imgfile}: unknown format')
 
-  local i addr=""
-  for (( i = 0; i < 60; i++ )); do
-    addr="$(address "${name}")"
-    [[ -z ${addr} ]] || break
-    sleep 0.3
-  done
-  [[ -z ${addr} ]] || printf '%s\n' "${addr}"
-}
+  log(f'{name} creating {cpu}/{ram}/{imgname}/{size}G')
+  output = ''
 
-onestart() {
-  run "$1" start starting started virsh start "$1"
-}
+  def step(cmd):
+    nonlocal output
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    output += r.stdout
+    return r.returncode == 0
 
-oneforcestop() {
-  protected "$1" && { error "$1 is protected"; return 1; }
-  run "$1" force-stop stopping stopped virsh destroy "$1"
-}
+  ok = step(['qemu-img', 'convert', '-q', '-f', fmt, '-O', 'qcow2', imgfile, disk])
+  if ok:
+    try:
+      os.chmod(disk, 0o600)
+      if public:
+        with open(f'{PUBDIR}/{public}', 'w') as f:
+          f.write(f'{name}\n')
+    except OSError as e:
+      output += f'{e}\n'
+      ok = False
+  ok = ok and step(['qemu-img', 'resize', '-q', disk, f'{size}G']) and step(install)
+  if ok:
+    try:
+      conn().lookupByName(name).setAutostart(1)
+    except libvirt.libvirtError as e:
+      output += f'error: {e.get_error_message()}\n'
+      ok = False
+  if not ok:
+    log(f'{name} create FAILED: {reason(output)}')
+    die(f'{name}: create: {reason(output)}')
+  log(f'{name} created {cpu}/{ram}/{imgname}/{size}G')
 
-oneshutdown() {
-  protected "$1" && { error "$1 is protected"; return 1; }
-  run "$1" shutdown "shutting down" "shut down" virsh shutdown "$1" --mode agent,acpi
-}
+  addr = ''
+  for _ in range(60):
+    addr = address(name)
+    if addr:
+      break
+    time.sleep(0.3)
+  if addr:
+    print(addr)
 
-onestatus() {
-  local s
-  s="$(state "$1")"
-  [[ -z ${s} ]] || printf '%s\n' "${s}"
-}
 
-undefine() {
-  if [[ $(state "$1") != "shut off" ]]; then
-    virsh destroy "$1" || return 1
-  fi
-  virsh undefine "$1" --managed-save --snapshots-metadata --checkpoints-metadata --nvram
-}
+def lookup(name):
+  dom = domain(name)
+  if dom is None:
+    raise RuntimeError(f"failed to get domain '{name}'")
+  return dom
 
-oneundefine() {
-  protected "$1" && { error "$1 is protected"; return 1; }
-  run "$1" undefine undefining undefined undefine "$1"
-}
 
-onepurge() {
-  exists "$1" && { error "vm $1 still exists!"; return 1; }
-  protected "$1" && { error "$1 is protected"; return 1; }
-  [[ -f ${INSTANCE}/$1.vm ]] || { error "$1: no disk ${INSTANCE}/$1.vm"; return 1; }
-  run "$1" purge purging purged purge "$1"
-}
+def onestart(name):
+  return run(name, 'start', 'starting', 'started', lambda: lookup(name).create())
 
-purge() {
-  local addr owner
-  rm -f -- "${INSTANCE}/$1.vm" || return 1
-  while read -r addr owner; do
-    [[ ${owner} != "$1" ]] || rm -f -- "${PUBDIR}/${addr}" || return 1
-  done < <(publicowners)
-  [[ ! -d ${QEMULOG} ]] || find "${QEMULOG}" -maxdepth 1 \( -name "$1.log" -o -name "$1.log.*" \) -delete
-}
 
-oneprotect() {
-  [[ -f ${INSTANCE}/$1.vm ]] || { error "$1: no disk ${INSTANCE}/$1.vm"; return 1; }
-  run "$1" protect protecting protected touch -- "${INSTANCE}/$1.vm.protect"
-}
+def oneforcestop(name):
+  if protected(name):
+    error(f'{name} is protected')
+    return False
+  return run(name, 'force-stop', 'stopping', 'stopped', lambda: lookup(name).destroy())
 
-oneunprotect() {
-  run "$1" unprotect unprotecting unprotected rm -f -- "${INSTANCE}/$1.vm.protect"
-}
+
+def oneshutdown(name):
+  if protected(name):
+    error(f'{name} is protected')
+    return False
+  flags = libvirt.VIR_DOMAIN_SHUTDOWN_GUEST_AGENT | libvirt.VIR_DOMAIN_SHUTDOWN_ACPI_POWER_BTN
+  return run(name, 'shutdown', 'shutting down', 'shut down', lambda: lookup(name).shutdownFlags(flags))
+
+
+def onestatus(name):
+  s = state(name)
+  if s:
+    print(s)
+  return True
+
+
+def undefine(name):
+  dom = lookup(name)
+  if state(name, dom) != 'shut off':
+    dom.destroy()
+  dom.undefineFlags(libvirt.VIR_DOMAIN_UNDEFINE_MANAGED_SAVE
+                    | libvirt.VIR_DOMAIN_UNDEFINE_SNAPSHOTS_METADATA
+                    | libvirt.VIR_DOMAIN_UNDEFINE_CHECKPOINTS_METADATA
+                    | libvirt.VIR_DOMAIN_UNDEFINE_NVRAM)
+
+
+def oneundefine(name):
+  if protected(name):
+    error(f'{name} is protected')
+    return False
+  return run(name, 'undefine', 'undefining', 'undefined', lambda: undefine(name))
+
+
+def purge(name):
+  os.unlink(f'{INSTANCE}/{name}.vm')
+  for addr, owner in publicowners():
+    if owner == name:
+      os.unlink(f'{PUBDIR}/{addr}')
+  if os.path.isdir(QEMULOG):
+    for entry in os.scandir(QEMULOG):
+      if entry.name == f'{name}.log' or entry.name.startswith(f'{name}.log.'):
+        os.unlink(entry.path)
+
+
+def onepurge(name):
+  if exists(name):
+    error(f'vm {name} still exists!')
+    return False
+  if protected(name):
+    error(f'{name} is protected')
+    return False
+  if not os.path.isfile(f'{INSTANCE}/{name}.vm'):
+    error(f'{name}: no disk {INSTANCE}/{name}.vm')
+    return False
+  return run(name, 'purge', 'purging', 'purged', lambda: purge(name))
+
+
+def protect(name):
+  open(f'{INSTANCE}/{name}.vm.protect', 'a').close()
+
+
+def oneprotect(name):
+  if not os.path.isfile(f'{INSTANCE}/{name}.vm'):
+    error(f'{name}: no disk {INSTANCE}/{name}.vm')
+    return False
+  return run(name, 'protect', 'protecting', 'protected', lambda: protect(name))
+
+
+def unprotect(name):
+  try:
+    os.unlink(f'{INSTANCE}/{name}.vm.protect')
+  except FileNotFoundError:
+    pass
+
+
+def oneunprotect(name):
+  return run(name, 'unprotect', 'unprotecting', 'unprotected', lambda: unprotect(name))
+
 
 # each <function> <name>... - an error for one name does not stop the others.
-each() {
-  local fn="$1" name rc=0
-  shift
-  [[ $# -gt 0 ]] || die "missing name..."
-  for name in "$@"; do
-    name="${name,,}"
-    if checkname "${name}"; then
-      "${fn}" "${name}" || rc=1
-    else
-      rc=1
-    fi
-  done
-  return "${rc}"
-}
+def each(fn, names):
+  if not names:
+    die('missing name...')
+  rc = 0
+  for name in names:
+    name = name.lower()
+    if not checkname(name) or not fn(name):
+      rc = 1
+  sys.exit(rc)
+
 
 # vsock CID from the domain XML: [NN], [--] without the device or when stopped with an automatic CID.
-vsockcid() {
-  local xml="$1" s="$2" tag auto address
-  tag="$(grep -o '<cid [^>]*>' <<< "${xml}" | head -1)"
-  auto="$(sed -n "s/.* auto='\([a-z]*\)'.*/\1/p" <<< "${tag}")"
-  address="$(sed -n "s/.* address='\([0-9]*\)'.*/\1/p" <<< "${tag}")"
-  if [[ -z ${address} || ( ${auto} == yes && ${s} != running ) ]]; then
-    printf '[--]'
-  else
-    printf '[%02d]' "${address}"
-  fi
-}
+def vsockcid(xml, s):
+  tag = re.search(r'<cid [^>]*>', xml)
+  tag = tag.group(0) if tag else ''
+  auto = re.search(r" auto='([a-z]*)'", tag)
+  address_ = re.search(r" address='([0-9]*)'", tag)
+  auto = auto.group(1) if auto else ''
+  address_ = address_.group(1) if address_ else ''
+  if not address_ or (auto == 'yes' and s != 'running'):
+    return '[--]'
+  return f'[{int(address_):02d}]'
 
-disks() {
-  [[ -d ${INSTANCE} ]] || return 0
-  find "${INSTANCE}" -mindepth 1 -maxdepth 1 -name '*.vm' -printf '%f\n' | sed 's/\.vm$//' | sort
-}
 
-cmdlist() {
-  local pattern="" notrunc="" arg domains name s lock order maxlen=0 rows=() reset=""
-  local info cpu ram hs color shown icon cid ip ips iplen ipc orphan xml
-  for arg in "$@"; do
-    case "${arg}" in
-      --no-trunc) notrunc=1 ;;
-      -*) die "unsupported option ${arg}" ;;
-      *) [[ -z ${pattern} ]] || die "only one pattern..."; pattern="${arg}" ;;
-    esac
-  done
-  domains=" $(virsh list --all --name 2>/dev/null | tr '\n' ' ') "
-  for name in ${domains}; do
-    grep -Eqi -- "${pattern:-.+}" <<< "${name}" || continue
-    case "$(state "${name}")" in
-      running) order=0 ;;
-      paused) order=1 ;;
-      "shut off") order=2 ;;
-      "in shutdown") order=3 ;;
-      *) order=4 ;;
-    esac
-    protected "${name}" && lock=0 || lock=1
-    rows+=("${lock} ${order} ${name}")
-    (( ${#name} <= maxlen )) || maxlen=${#name}
-  done
-  [[ -n ${notrunc} ]] || (( maxlen <= 40 )) || maxlen=40
-  [[ -z ${COLOR1} ]] || reset=$'\e[0m'
-  while read -r lock order name; do
-    [[ -n ${name:-} ]] || continue
-    s="$(state "${name}")"
-    case "${s}" in
-      running) hs="$(esc 33)running" ;;
-      paused) hs="$(esc 36)paused" ;;
-      "in shutdown") hs="$(esc 31)stopping" ;;
-      "shut off") hs="$(esc 31)stopped" ;;
-      "no state") hs="no state" ;;
-      idle) hs="blocked" ;;
-      crashed) hs="crashed" ;;
-      *) hs="unknown" ;;
-    esac
-    case "${s}" in
-      running) color=32 ;;
-      "shut off"|"in shutdown") color=31 ;;
-      paused) color=33 ;;
-      *) color=36 ;;
-    esac
-    shown="${name}"
-    (( ${#name} <= maxlen )) || shown="${name:0:maxlen-3}..."
-    xml="$(virsh dumpxml "${name}" 2>/dev/null)"
-    if (( lock == 0 )); then
-      icon='🔒'
-    elif grep -q '<description>rskvm' <<< "${xml}"; then
-      icon='⚡'
-    else
-      icon='  '
-    fi
-    cid="$(vsockcid "${xml}" "${s}")"
-    info="$(virsh dominfo "${name}" 2>/dev/null)"
-    cpu="$(awk -F: '/^CPU\(s\)/ {gsub(/ /, "", $2); print $2}' <<< "${info}")"
-    ram="$(awk -F: '/^Max memory/ {print int($2 / 1048576)}' <<< "${info}")"
-    ips=""
-    iplen=0
-    if [[ ${s} == running ]]; then
-      while read -r ip; do
-        [[ -n ${ip} ]] || continue
-        ipc="$(ipcolor "${ip}")" || continue
-        if [[ -z ${notrunc} ]] && (( iplen + ${#ip} + 1 > 120 )); then
-          ips+=" ..."
+def disks():
+  if not os.path.isdir(INSTANCE):
+    return []
+  return sorted(e.name[:-3] for e in os.scandir(INSTANCE) if e.name.endswith('.vm'))
+
+
+def cmdlist(args):
+  pattern = ''
+  notrunc = False
+  for arg in args:
+    if arg == '--no-trunc':
+      notrunc = True
+    elif arg.startswith('-'):
+      die(f'unsupported option {arg}')
+    else:
+      if pattern:
+        die('only one pattern...')
+      pattern = arg
+  rx = re.compile(pattern or '.+', re.IGNORECASE)
+  order_of = {'running': 0, 'paused': 1, 'shut off': 2, 'in shutdown': 3}
+  rows = []
+  domains = conn().listAllDomains(0)
+  names = {dom.name() for dom in domains}
+  maxlen = 0
+  for dom in domains:
+    name = dom.name()
+    if not rx.search(name):
+      continue
+    s = state(name, dom)
+    rows.append((0 if protected(name) else 1, order_of.get(s, 4), name.encode(), dom, s))
+    maxlen = max(maxlen, len(name))
+  if not notrunc:
+    maxlen = min(maxlen, 40)
+  reset = '\033[0m' if COLOR1 else ''
+  labels = {'running': (33, 'running'), 'paused': (36, 'paused'), 'in shutdown': (31, 'stopping'),
+            'shut off': (31, 'stopped'), 'no state': (None, 'no state'), 'idle': (None, 'blocked'),
+            'crashed': (None, 'crashed')}
+  for lock, _, _, dom, s in sorted(rows, key=lambda r: r[:3]):
+    name = dom.name()
+    code, label = labels.get(s, (None, 'unknown'))
+    hs = (esc(code) if code else '') + label
+    color = 32 if s == 'running' else 31 if s in ('shut off', 'in shutdown') else 33 if s == 'paused' else 36
+    shown = name if len(name) <= maxlen else name[:maxlen - 3] + '...'
+    try:
+      xml = dom.XMLDesc(0)
+    except libvirt.libvirtError:
+      xml = ''
+    if lock == 0:
+      icon = '🔒'
+    elif '<description>rskvm' in xml:
+      icon = '⚡'
+    else:
+      icon = '  '
+    cid = vsockcid(xml, s)
+    try:
+      _, maxmem, _, cpus, _ = dom.info()
+      cpu, ram = str(cpus), str(maxmem // 1048576)
+    except libvirt.libvirtError:
+      cpu = ram = ''
+    ips = ''
+    iplen = 0
+    if s == 'running':
+      for ip in agentaddresses(dom, ('ipv4', 'ipv6')):
+        if not ip:
+          continue
+        ipc = ipcolor(ip)
+        if ipc is None:
+          continue
+        if not notrunc and iplen + len(ip) + 1 > 120:
+          ips += ' ...'
           break
-        fi
-        ips+="${ips:+ }$(esc "${ipc}")${ip}${reset}"
-        (( iplen += ${#ip} + 1 ))
-      done < <(agentaddresses "${name}" 'ipv4|ipv6')
-    fi
-    printf '%s%s %s%-*s%s %12s%s %2s %3sGB   %s%s\n' "${icon}" "${cid}" "$(esc "${color}")" "${maxlen}" "${shown}" "${reset}" \
-      "${hs}" "${reset}" "${cpu}" "${ram}" "${ips}" "${reset}"
-  done < <(printf '%s\n' "${rows[@]:-}" | sort -k1,1n -k2,2n -k3,3)
-  [[ -z ${pattern} ]] || return 0
-  while read -r orphan; do
-    [[ -n ${orphan} && ${domains} != *" ${orphan} "* ]] || continue
-    printf '💀 %s\n' "${orphan}"
-  done < <(disks)
-}
+        ips += (' ' if ips else '') + esc(ipc) + ip + reset
+        iplen += len(ip) + 1
+    print(f'{icon}{cid} {esc(color)}{shown:<{maxlen}}{reset} {hs:>12}{reset} {cpu:>2} {ram:>3}GB   {ips}{reset}')
+  if pattern:
+    return
+  for orphan in disks():
+    if orphan and orphan not in names:
+      print(f'💀 {orphan}')
 
-cmdlistip() {
-  local name addr mark
-  while read -r name; do
-    [[ -n ${name} ]] || continue
-    addr="$(address "${name}")"
-    protected "${name}" && mark="*" || mark=""
-    printf '%-16.16s %s%s\n' "${addr:-0.0.0.0}" "${name}" "${mark}"
-  done < <(disks)
-}
 
-cmdlistnp() {
-  local name
-  while read -r name; do
-    [[ -n ${name} ]] || continue
-    protected "${name}" || printf '%s\n' "${name}"
-  done < <(disks)
-}
+def cmdlistip():
+  for name in disks():
+    addr = address(name)
+    mark = '*' if protected(name) else ''
+    print(f"{(addr or '0.0.0.0')[:16]:<16} {name}{mark}")
 
-cmdip() {
-  local name="${1:-}" addr
-  [[ -n ${name} ]] || die "missing name..."
-  name="${name,,}"
-  checkname "${name}" || exit 1
-  addr="$(address "${name}")"
-  [[ -z ${addr} ]] || printf '%s\n' "${addr}"
-}
 
-cmdconsole() {
-  local name="${1:-}"
-  [[ -n ${name} ]] || die "missing name..."
-  name="${name,,}"
-  checkname "${name}" || exit 1
-  [[ -f ${INSTANCE}/${name}.vm ]] || die "no such virtual machine..."
-  [[ $(state "${name}") == running ]] || die "vm not running..."
-  exec virsh console --force "${name}"
-}
+def cmdlistnp():
+  for name in disks():
+    if not protected(name):
+      print(name)
 
-cmdpublic() {
-  local addr owner
-  local -A used=()
-  [[ -r ${PUBLICFILE} ]] || die "no public network for machines on this host (${PUBLICFILE})"
-  while read -r addr owner; do
-    used[${addr}]="${owner}"
-  done < <(publicowners)
-  for addr in "${PUBADDRS[@]}"; do
-    owner="${used[${addr}]:-}"
-    printf '%-16s %s%s\n' "${addr}" "${PUBMAC[${addr}]^^}" "${owner:+ $(paint '1;33' "${owner}")}"
-  done
-  [[ -z ${PUBGW} ]] || printf '%-16s %s\n' "${PUBGW}" "$(paint '36' 'GATEWAY')"
-}
 
-cmdimages() {
-  local entry name short file mark
-  for entry in "${IMAGES[@]}"; do
-    read -r name short file _ <<< "${entry}"
-    if [[ -r ${TEMPLATE}/${file} ]]; then
-      mark="$(paint '32' 'present')"
-    else
-      mark="$(paint '31' 'missing')"
-    fi
-    printf '%-12s %-12s %s %s\n' "${name}" "${short}" "${mark}" "${TEMPLATE}/${file}"
-  done
-}
+def cmdip(args):
+  if not args or not args[0]:
+    die('missing name...')
+  name = args[0].lower()
+  if not checkname(name):
+    sys.exit(1)
+  addr = address(name)
+  if addr:
+    print(addr)
 
-case "${1:-}" in
-  ''|-h|--help|help)
-    usage
-    exit 0
-    ;;
-esac
 
-[[ ${EUID} -eq 0 ]] || die "run as root (sudo ${ME} ...)"
+def cmdconsole(args):
+  if not args or not args[0]:
+    die('missing name...')
+  name = args[0].lower()
+  if not checkname(name):
+    sys.exit(1)
+  if not os.path.isfile(f'{INSTANCE}/{name}.vm'):
+    die('no such virtual machine...')
+  if state(name) != 'running':
+    die('vm not running...')
+  sys.stdout.flush()
+  os.execvp('virsh', ['virsh', 'console', '--force', name])
 
-cmd="$1"
-shift
-case "${cmd}" in
-  --*) set -- "${cmd#--}" "$@"; each onepurge "${@#--}" ;;
-  -*) set -- "${cmd#-}" "$@"; each oneundefine "${@#-}" ;;
-  +*) cmdcreate "${cmd#+}" "$@" ;;
-  create) cmdcreate "$@" ;;
-  start) each onestart "$@" ;;
-  stop|shutdown) each oneshutdown "$@" ;;
-  force-stop) each oneforcestop "$@" ;;
-  status) each onestatus "$@" ;;
-  undefine) each oneundefine "$@" ;;
-  purge) each onepurge "$@" ;;
-  protect) each oneprotect "$@" ;;
-  unprotect) each oneunprotect "$@" ;;
-  list|ls|l) cmdlist "$@" ;;
-  list-ip) cmdlistip ;;
-  list-np) cmdlistnp ;;
-  ip) cmdip "$@" ;;
-  console) cmdconsole "$@" ;;
-  public) cmdpublic ;;
-  images) cmdimages ;;
-  *) usage >&2; exit 1 ;;
-esac
+
+def cmdpublic():
+  if not os.access(PUBLICFILE, os.R_OK):
+    die(f'no public network for machines on this host ({PUBLICFILE})')
+  used = dict(publicowners())
+  for addr in PUBADDRS:
+    owner = used.get(addr, '')
+    print(f"{addr:<16} {PUBMAC[addr].upper()}{' ' + paint('1;33', owner) if owner else ''}")
+  if PUBGW:
+    print(f"{PUBGW:<16} {paint('36', 'GATEWAY')}")
+
+
+def cmdimages():
+  for name, short, file, _ in IMAGES:
+    path = f'{TEMPLATE}/{file}'
+    mark = paint('32', 'present') if os.access(path, os.R_OK) else paint('31', 'missing')
+    print(f'{name:<12} {short:<12} {mark} {path}')
+
+
+def main():
+  args = sys.argv[1:]
+  cmd = args[0] if args else ''
+  if cmd in ('', '-h', '--help', 'help'):
+    print(usage())
+    sys.exit(0)
+  if os.geteuid() != 0:
+    die(f'run as root (sudo {ME} ...)')
+  rest = args[1:]
+  if cmd.startswith('--'):
+    each(onepurge, [a[2:] if a.startswith('--') else a for a in [cmd] + rest])
+  elif cmd.startswith('-'):
+    each(oneundefine, [a[1:] if a.startswith('-') else a for a in [cmd] + rest])
+  elif cmd.startswith('+'):
+    cmdcreate([cmd[1:]] + rest)
+  elif cmd == 'create':
+    cmdcreate(rest)
+  elif cmd == 'start':
+    each(onestart, rest)
+  elif cmd in ('stop', 'shutdown'):
+    each(oneshutdown, rest)
+  elif cmd == 'force-stop':
+    each(oneforcestop, rest)
+  elif cmd == 'status':
+    each(onestatus, rest)
+  elif cmd == 'undefine':
+    each(oneundefine, rest)
+  elif cmd == 'purge':
+    each(onepurge, rest)
+  elif cmd == 'protect':
+    each(oneprotect, rest)
+  elif cmd == 'unprotect':
+    each(oneunprotect, rest)
+  elif cmd in ('list', 'ls', 'l'):
+    cmdlist(rest)
+  elif cmd == 'list-ip':
+    cmdlistip()
+  elif cmd == 'list-np':
+    cmdlistnp()
+  elif cmd == 'ip':
+    cmdip(rest)
+  elif cmd == 'console':
+    cmdconsole(rest)
+  elif cmd == 'public':
+    cmdpublic()
+  elif cmd == 'images':
+    cmdimages()
+  else:
+    print(usage(), file=sys.stderr)
+    sys.exit(1)
+
+
+if __name__ == '__main__':
+  main()

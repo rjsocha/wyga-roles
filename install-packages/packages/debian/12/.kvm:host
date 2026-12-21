@@ -10,5 +10,6 @@ require:
   - netfilter-persistent
   - iptables-persistent
   - python3-lxml
+  - python3-libvirt
   - qemu-utils
   - jq

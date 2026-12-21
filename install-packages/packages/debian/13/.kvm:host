@@ -12,5 +12,6 @@ require:
   - qemu-system-modules-spice
   - guestfs-tools
   - python3-lxml
+  - python3-libvirt
   - qemu-utils
   - jq
