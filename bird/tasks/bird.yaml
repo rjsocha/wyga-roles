@@ -65,6 +65,11 @@
          }) }}
   when: bird_setup.include | default([]) | length > 0
 
+- name: "Bird / Cast bfd as interface list ..."
+  set_fact:
+    bird_setup: "{{ bird_setup | combine({'bfd': {'interface': bird_setup.bfd}}) }}"
+  when: bird_setup.bfd is defined and bird_setup.bfd | type_debug == 'list'
+
 - name: "Bird / Verify configuration ..."
   assert:
     that:
@@ -73,10 +78,23 @@
       - bird_setup.prefix | default({}) is mapping
       - bird_setup.peer | default([]) | type_debug == 'list'
       - bird_setup.direct | default([]) | type_debug == 'list'
-      - bird_setup.bfd | default([]) | type_debug == 'list'
+      - bird_setup.bfd | default({}) is mapping
       - bird_setup.static | default([]) | type_debug == 'list'
-    fail_msg: "setup.bird: 'as' and 'id' are required, 'prefix' is a map of prefix lists, 'peer', 'direct', 'bfd' and 'static' are lists"
+    fail_msg: "setup.bird: 'as' and 'id' are required, 'prefix' is a map of prefix lists, 'peer', 'direct' and 'static' are lists, 'bfd' is a list of interfaces or a map"
     quiet: true
+
+- name: "Bird / Verify bfd ..."
+  assert:
+    that:
+      - bird_setup.bfd.keys() | difference(['interface', 'interval', 'multiplier']) == []
+      - bird_setup.bfd.interface | default([]) | type_debug == 'list'
+      - bird_setup.bfd.interval | default(4) | string is match('^[0-9]+$')
+      - bird_setup.bfd.interval | default(4) | int > 0
+      - bird_setup.bfd.multiplier | default(4) | string is match('^[0-9]+$')
+      - bird_setup.bfd.multiplier | default(4) | int > 0
+    fail_msg: "setup.bird.bfd: a list of interfaces, or a map with interface (list), interval (seconds) and multiplier ..."
+    quiet: true
+  when: bird_setup.bfd is defined
 
 - name: "Bird / Verify prefix sets ..."
   assert:
@@ -111,7 +129,7 @@
       - peer.ip | ansible.utils.ipaddr('address') is not false
       - peer.local is not defined or (peer.local | ansible.utils.ipaddr('address') is not false and (':' in peer.local) == (':' in peer.ip))
       - peer.as is not defined or peer.as | int > 0
-      - peer.auth is not defined or confidential.bird.password[peer.auth] is defined
+      - peer.auth is not defined or (peer.auth is match('^[a-z0-9_-]+$') and confidential.bird.password[peer.auth] is defined)
     fail_msg: "setup.bird.peer {{ peer.name | default('?') }}: name and ip (IPv4 or IPv6) are required, local is of the same family as ip, auth names a password in confidential.bird.password"
     quiet: true
   loop: "{{ bird_setup.peer | default([]) }}"
@@ -207,6 +225,28 @@
     packages:
       - bird2
 
+- name: "Bird / Secret directory ..."
+  file:
+    path: /etc/bird/secret
+    state: directory
+    owner: root
+    group: bird
+    mode: 0750
+
+- name: "Bird / Passwords ..."
+  copy:
+    content: "password \"{{ confidential.bird.password[bird_auth] }}\";\n"
+    dest: "/etc/bird/secret/{{ bird_auth }}.conf"
+    owner: root
+    group: bird
+    mode: 0640
+  loop: "{{ bird_setup.peer | default([]) | selectattr('auth', 'defined') | map(attribute='auth') | unique | list }}"
+  loop_control:
+    loop_var: bird_auth
+    label: "{{ bird_auth }}"
+  no_log: true
+  notify: bird-reload
+
 - name: "Bird / Configuration ..."
   template:
     src: "bird/bird.conf"
@@ -215,12 +255,13 @@
     owner: root
     mode: 0640
     validate: "bird -p -c %s"
-  no_log: true
   notify: bird-reload
 
 - name: "Bird / Find unmanaged files ..."
   find:
-    paths: /etc/bird
+    paths:
+      - /etc/bird
+      - /etc/bird/secret
     file_type: any
     hidden: true
   register: bird_files
@@ -229,7 +270,9 @@
   file:
     path: "{{ bird_file.path }}"
     state: absent
-  loop: "{{ bird_files.files | rejectattr('path', 'in', ['/etc/bird/bird.conf', '/etc/bird/envvars']) | list }}"
+  loop: "{{ bird_files.files | rejectattr('path', 'in', bird_managed) | list }}"
+  vars:
+    bird_managed: "{{ ['/etc/bird/bird.conf', '/etc/bird/envvars', '/etc/bird/secret'] + bird_setup.peer | default([]) | selectattr('auth', 'defined') | map(attribute='auth') | unique | map('regex_replace', '^(.*)$', '/etc/bird/secret/\\1.conf') | list }}"
   loop_control:
     loop_var: bird_file
     label: "{{ bird_file.path }}"

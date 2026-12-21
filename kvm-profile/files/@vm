@@ -73,14 +73,14 @@ $(paint "$c" "${ME}") - virtual machines of this host
   $(paint "$c" "${ME} --<name>") [--<name>...]        remove the disk of an undefined machine (purge)
 
   $(paint "$c" "${ME} create") <name> [options]
-  $(paint "$c" "${ME} start|stop|shutdown|status") <name>...
+  $(paint "$c" "${ME} start|stop|shutdown|force-stop|status") <name>...
   $(paint "$c" "${ME} undefine|purge|protect|unprotect") <name>...
   $(paint "$c" "${ME} list|ls|l") [--no-trunc] [pattern]
   $(paint "$c" "${ME} list-ip|list-np|public|images")
   $(paint "$c" "${ME} ip|console") <name>
 
-  $(paint "$d" "stop")      powers off at once, $(paint "$d" "shutdown") shuts the guest down
-  $(paint "$d" "protect")   blocks stop, shutdown, undefine and purge
+  $(paint "$d" "stop")      shuts the guest down (same as $(paint "$d" "shutdown")), $(paint "$d" "force-stop") powers off at once
+  $(paint "$d" "protect")   blocks stop, shutdown, force-stop, undefine and purge
 
   create options:
     $(paint "$d" "image:")<name|alias>    image from the table ($(paint "$d" "${ME} images")), default ${DEFIMAGE}
@@ -451,9 +451,9 @@ onestart() {
   run "$1" start starting started virsh start "$1"
 }
 
-onestop() {
+oneforcestop() {
   protected "$1" && { error "$1 is protected"; return 1; }
-  run "$1" stop stopping stopped virsh destroy "$1"
+  run "$1" force-stop stopping stopped virsh destroy "$1"
 }
 
 oneshutdown() {
@@ -702,8 +702,8 @@ case "${cmd}" in
   +*) cmdcreate "${cmd#+}" "$@" ;;
   create) cmdcreate "$@" ;;
   start) each onestart "$@" ;;
-  stop) each onestop "$@" ;;
-  shutdown) each oneshutdown "$@" ;;
+  stop|shutdown) each oneshutdown "$@" ;;
+  force-stop) each oneforcestop "$@" ;;
   status) each onestatus "$@" ;;
   undefine) each oneundefine "$@" ;;
   purge) each onepurge "$@" ;;
