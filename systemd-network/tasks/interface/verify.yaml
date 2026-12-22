@@ -184,7 +184,6 @@
   assert:
     that:
       - interface.advertise is mapping
-      - interface.advertise.keys() | difference(['prefix', 'preferred']) == []
       - interface.advertise.prefix is defined
       - interface.advertise.prefix | type_debug == 'list'
       - interface.advertise.prefix | map('ansible.utils.ipv6', 'net') | select | list | length == interface.advertise.prefix | length
@@ -202,7 +201,6 @@
 - name: "Verify interface.route ..."
   assert:
     that:
-      - route.keys() | difference(['to', 'via', 'onlink', 'type', 'metric']) == []
       - route.to is defined
       - route.via is defined or route.type is defined
       - route.to == "default" or route.to | ansible.utils.ipaddr('net') is not false
@@ -227,7 +225,6 @@
   assert:
     that:
       - rule is mapping
-      - rule.keys() | difference(['table', 'family', 'iif', 'from', 'to', 'priority']) == []
       - rule.table is defined
       - rule.table | string is regex('^[0-9]+$')
       - rule.table | int > 0

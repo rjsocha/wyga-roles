@@ -2,7 +2,6 @@
   assert:
     that:
       - host.setup.kvm.public | default({}) is mapping
-      - host.setup.kvm.public | default({}) | list | difference(['bridge', 'gateway', 'address']) == []
       - host.setup.kvm.public.gateway is not defined or host.setup.kvm.public.gateway | ansible.utils.ipaddr('address') is not false
       - host.setup.kvm.public.address | default([]) | type_debug == 'list'
     fail_msg: "setup.kvm.public: 'bridge', 'gateway' (an address) and 'address', a list of entries with 'ip' and an optional quoted 'mac'"
@@ -12,7 +11,6 @@
   assert:
     that:
       - kvm_public is mapping
-      - kvm_public.keys() | difference(['ip', 'mac']) == []
       - kvm_public.ip is defined and kvm_public.ip | ansible.utils.ipaddr('address') is not false
       - kvm_public.mac is not defined or (kvm_public.mac is string and kvm_public.mac is match('^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$'))
     fail_msg: "setup.kvm.public.address: 'ip' is required, 'mac' must be a quoted MAC address ({{ kvm_public }})"

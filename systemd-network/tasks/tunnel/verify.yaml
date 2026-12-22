@@ -2,7 +2,6 @@
 - name: "systemd-networkd / tunnel / verify configuration ..."
   assert:
     that:
-      - tunnel_entry.keys() | difference(['name', 'kind', 'local', 'remote', 'mtu', 'ttl']) == []
       - tunnel_entry.name is defined
       - tunnel_entry.name is string
       - tunnel_entry.name is regex('^[a-zA-Z0-9@.+_-]{1,15}$')

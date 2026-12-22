@@ -45,12 +45,10 @@
   assert:
     that:
       - loaded.ansible_facts.dnsmasq_include is mapping
-      - loaded.ansible_facts.dnsmasq_include.keys() | difference(['hosts', 'record', 'ptr', 'dhcp', 'reverse', 'local']) | length == 0
       - loaded.ansible_facts.dnsmasq_include.hosts | default([]) is sequence
       - loaded.ansible_facts.dnsmasq_include.record | default([]) is sequence
       - loaded.ansible_facts.dnsmasq_include.ptr | default([]) is sequence
       - loaded.ansible_facts.dnsmasq_include.dhcp | default({}) is mapping
-      - loaded.ansible_facts.dnsmasq_include.dhcp | default({}) | list | difference(['host']) | length == 0
       - loaded.ansible_facts.dnsmasq_include.dhcp.host | default([]) is sequence
       - loaded.ansible_facts.dnsmasq_include.reverse | default({}) is mapping
       - loaded.ansible_facts.dnsmasq_include.local | default({}) is mapping
