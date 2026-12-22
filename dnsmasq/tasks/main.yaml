@@ -171,7 +171,9 @@
           - dnsmasq.dhcp.host | default([]) is sequence
           - dnsmasq.dhcp.authoritative | default(false) is boolean
           - dnsmasq.dhcp.rapid | default(false) is boolean
-        fail_msg: "setup.router.dnsmasq.dhcp: range must be [ first, last ] (IPv4), router an IPv4 address, dns/search/host lists, authoritative/rapid booleans ..."
+          - dnsmasq.dhcp.delay | default(0) | string is match('^[0-9]+$')
+          - dnsmasq.dhcp.delay | default(0) | int <= 60
+        fail_msg: "setup.router.dnsmasq.dhcp: range must be [ first, last ] (IPv4), router an IPv4 address, dns/search/host lists, authoritative/rapid booleans, delay seconds 0-60 ..."
         quiet: true
 
     - name: "dnsmasq / Verify DHCP hosts ..."
