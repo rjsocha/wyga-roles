@@ -10,6 +10,10 @@ tcp:
       {% endfor %}
       service: tcp-service-{{ tcp.id }}
       rule: {{ tcp.rule }}
+{% if tcp.allow %}
+      middlewares:
+        - {{ tcp.allow.middleware }}@file
+{% endif %}
 {% if tcp.passthrough %}
       tls:
         passthrough: true
@@ -34,6 +38,16 @@ tcp:
       tls: {}
 {% endif %}
 
+{% if tcp.allow.ranges is defined %}
+  middlewares:
+    {{ tcp.allow.middleware }}:
+      ipAllowList:
+        sourceRange:
+  {% for range in tcp.allow.ranges %}
+          - "{{ range }}"
+  {% endfor %}
+
+{% endif %}
   services:
 {% if weighted %}
     tcp-service-{{ tcp.id }}:

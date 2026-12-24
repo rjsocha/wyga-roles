@@ -190,6 +190,7 @@ vhost:
 | `via`      | Entrypoint(s) this vhost is served on (string or list). Overrides the default `http`/`https` selection (see below). |
 | `redirect` | Additional hostnames that 301 to this vhost's canonical host. |
 | `auth`     | `basic: <user set>`: HTTP basic auth in front of the backend. Users come from `confidential.ingress.auth.basic.<user set>`. Not on redirect-only vhosts. |
+| `allow`    | Source addresses allowed to reach the vhost: a set name from `setup.ingress.allow`, or a list of set names and IP addresses/CIDRs. Others get 403. See [allow](#allow-ip-allowlist). |
 
 ### auth (basic auth)
 
@@ -213,6 +214,46 @@ confidential:
 
 The run fails when the user set is missing or empty. Several vhosts may share
 one set.
+
+### allow (IP allowlist)
+
+Named address sets live in `setup.ingress.allow`, outside the `traefik`
+branch, so a set in `default.yaml` does not enable the ingress on any host.
+Sets from `default.yaml` and the host policy are merged by name; a host set
+with the same name replaces the default one.
+
+```yaml
+setup:
+  ingress:
+    allow:
+      tailnet: 100.64.0.0/10          # a string or a list
+      office:
+        - 203.0.113.0/24
+        - "2001:db8::/32"
+    traefik:
+      vhost:
+        - url: http2s://internal.example.com
+          config:
+            upstream: http://10.0.0.5:8080
+            allow: tailnet
+        - url: http2s://partner.example.com
+          config:
+            upstream: http://10.0.0.6:8080
+            allow: [ tailnet, office, 198.51.100.7 ]
+```
+
+- Every set renders `allow-<set>` (`ipAllowList`) in `runtime/config.yaml`,
+  for http and for tcp, used or not. Docker containers use it by label:
+  `traefik.http.routers.<router>.middlewares=allow-tailnet@file`.
+- `allow` naming one set uses `allow-<set>@file`. A list renders its own
+  `allow-<vhost id>` with the sets expanded.
+- An entry that parses as an IP address or CIDR is an address; any other entry
+  is a set name. An unknown set name, an empty list or a set entry that is not
+  an address fails the run.
+- `allow` comes first in the vhost chain, before redirects and auth: a
+  source outside the list gets 403, not a redirect.
+- The check sees the address of the connection. Behind a proxy that address
+  is the proxy's.
 
 ### via (entrypoint selection)
 
@@ -299,6 +340,7 @@ tcp:
 | `tls`         | `http` if the http resolver exists, else `none` | Cert resolver for the terminated TLS, as for vhosts. `none` uses the static certificates (`tls.certificates`). |
 | `passthrough` | `false` | `true` passes the TLS connection to the upstream untouched; the upstream holds the certificate. Mutually exclusive with `tls`. |
 | `alpn`        | -       | A protocol or a list of protocols Traefik offers in the TLS handshake (ALPN), e.g. `http/1.1`, `h2`. Terminated TLS only: an error with `passthrough`. See [ALPN](#alpn). |
+| `allow`       | -       | As for vhosts (see [allow](#allow-ip-allowlist)): a set name or a list of set names and addresses. A source outside the list has its connection closed. |
 
 - Terminated routes get a certificate for their names (first name `main`, the
   rest `sans`) and the names go to `tls-domains`, like vhost names.

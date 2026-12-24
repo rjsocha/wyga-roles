@@ -4,6 +4,9 @@ http:
     middleware-{{ vhost.id }}:
       chain:
         middlewares:
+      {% if vhost.allow is defined %}
+          - {{ vhost.allow.middleware }}@file
+      {% endif %}
       {% if (vhost.redirects | default([])) | length > 0 %}
         {% for redirect in vhost.redirects %}
           {% if redirect.kind == "redirect" %}
@@ -20,6 +23,14 @@ http:
       {%if not vhost.redirect %}
           - cleanup-headers@file
       {% endif %}
+{% if vhost.allow.ranges is defined %}
+    {{ vhost.allow.middleware }}:
+      ipAllowList:
+        sourceRange:
+  {% for range in vhost.allow.ranges %}
+          - "{{ range }}"
+  {% endfor %}
+{% endif %}
 {% if vhost.auth is defined %}
     auth-{{ vhost.id }}:
       basicAuth:

@@ -1,4 +1,5 @@
 import hashlib
+import ipaddress
 import re
 from ansible.errors import  AnsibleFilterError
 from ansible.module_utils.six import string_types
@@ -177,7 +178,54 @@ def expand_redirects(ingress):
         urls.append(src)
     vhosts.append({ "to": to, "config": { "url": urls } })
 
-TCP_KEYS = ( "sni", "upstream", "tls", "passthrough", "alpn" )
+ALLOW_NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+
+def is_address(entry):
+  try:
+    ipaddress.ip_network(entry, strict=False)
+  except ValueError:
+    return False
+  return True
+
+def allow_entries(value, where):
+  entries = [ value ] if isinstance(value, string_types) else value
+  if not is_sequence(entries) or not entries:
+    raise AnsibleFilterError("%s: allow must be a name or a non-empty list ..." % where)
+  for entry in entries:
+    if not isinstance(entry, string_types) or not entry:
+      raise AnsibleFilterError("%s: allow entry '%s' must be a non-empty string ..." % (where, entry))
+  return entries
+
+def allow_sets(sets):
+  if not sets:
+    return {}
+  if not isinstance(sets, dict):
+    raise AnsibleFilterError("setup.ingress.allow must be a mapping of set name to addresses, got %s instead ..." % type(sets))
+  result = {}
+  for name in sorted(sets):
+    if not isinstance(name, string_types) or not ALLOW_NAME.match(name):
+      raise AnsibleFilterError("allow set name '%s' must be lowercase letters, digits and dashes ..." % name)
+    where = "allow set '%s'" % name
+    for entry in allow_entries(sets[name], where):
+      if not is_address(entry):
+        raise AnsibleFilterError("%s: '%s' is not an IP address or CIDR ..." % (where, entry))
+    result[name] = noduplicates(allow_entries(sets[name], where))
+  return result
+
+def resolve_allow(value, sets, ident, where):
+  entries = allow_entries(value, where)
+  ranges = []
+  for entry in entries:
+    if is_address(entry):
+      ranges.append(entry)
+    elif entry in sets:
+      ranges.extend(sets[entry])
+    else:
+      raise AnsibleFilterError("%s: allow '%s' is neither an IP address/CIDR nor a set in setup.ingress.allow ..." % (where, entry))
+  if len(entries) == 1 and entries[0] in sets:
+    return { "middleware": "allow-%s" % entries[0] }
+  return { "middleware": "allow-%s" % ident, "ranges": noduplicates(ranges) }
+
 TCP_NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$")
 TCP_HOST = re.compile(r"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*|\[[0-9a-f:.]+\])$")
 
@@ -220,9 +268,6 @@ def tcp_servers(upstream, entry_count):
     if isinstance(entry, string_types):
       servers.append({ "address": tcp_address(entry, entry_count) })
     elif isinstance(entry, dict):
-      unknown = set(entry) - { "address", "weight" }
-      if unknown:
-        raise AnsibleFilterError("tcp upstream server has unknown keys %s (tcp %s) ..." % (sorted(unknown), entry_count))
       server = { "address": tcp_address(entry.get("address"), entry_count) }
       if "weight" in entry:
         weight = entry["weight"]
@@ -234,7 +279,7 @@ def tcp_servers(upstream, entry_count):
       raise AnsibleFilterError("tcp upstream server must be host:port or a dict, got %s instead (tcp %s) ..." % (type(entry), entry_count))
   return servers
 
-def process_tcp(ingress, providers, runtime_files, tls_domains):
+def process_tcp(ingress, providers, runtime_files, tls_domains, sets):
   entries = ingress.get("tcp")
   if entries is None:
     return
@@ -251,9 +296,6 @@ def process_tcp(ingress, providers, runtime_files, tls_domains):
     entry_count = entry_count + 1
     if not isinstance(entry, dict):
       raise AnsibleFilterError("tcp entry must be a dict, got %s instead (tcp %s) ..." % (type(entry), entry_count))
-    unknown = set(entry) - set(TCP_KEYS)
-    if unknown:
-      raise AnsibleFilterError("tcp entry has unknown keys %s (tcp %s) ..." % (sorted(unknown), entry_count))
     if "sni" not in entry or "upstream" not in entry:
       raise AnsibleFilterError("tcp entry needs 'sni' and 'upstream' (tcp %s) ..." % entry_count)
     names = tcp_names(entry["sni"], entry_count)
@@ -284,8 +326,12 @@ def process_tcp(ingress, providers, runtime_files, tls_domains):
       tls_domains.update(names)
     tcp_file = "tcp-%s.yaml" % names[0]
     runtime_files.append(tcp_file)
+    tcp_id = hashlib.md5(tcp_file.encode("utf-8")).hexdigest()[:12]
+    allow = None
+    if "allow" in entry:
+      allow = resolve_allow(entry["allow"], sets, tcp_id, "tcp %s (tcp %s)" % (names[0], entry_count))
     config.append({
-      "id": hashlib.md5(tcp_file.encode("utf-8")).hexdigest()[:12],
+      "id": tcp_id,
       "file": tcp_file,
       "sni": names,
       "rule": " || ".join("HostSNI(`%s`)" % name for name in names),
@@ -294,10 +340,13 @@ def process_tcp(ingress, providers, runtime_files, tls_domains):
       "tls": tls,
       "alpn": alpn,
       "servers": tcp_servers(entry["upstream"], entry_count),
+      "allow": allow,
     })
   ingress["tcp"] = config
 
-def process_ingress_config(ingress):
+def process_ingress_config(ingress, allow=None):
+  sets = allow_sets(allow)
+  ingress["allow"] = sets
   normalize_entrypoints(ingress)
   normalize_certificates(ingress)
   expand_redirects(ingress)
@@ -336,7 +385,7 @@ def process_ingress_config(ingress):
       tls_domains.add(urlsplit(dashboard_url).hostname)
 
   if 'vhost' not in ingress:
-    process_tcp(ingress, providers, runtime_files, tls_domains)
+    process_tcp(ingress, providers, runtime_files, tls_domains, sets)
     ingress["files"] = runtime_files
     ingress["tls_domains"] = list(tls_domains)
     return ingress
@@ -466,6 +515,9 @@ def process_ingress_config(ingress):
       if not isinstance(auth, dict) or list(auth.keys()) != ["basic"] or not isinstance(auth["basic"], string_types) or not auth["basic"]:
         raise AnsibleFilterError("auth must be a mapping with one key, basic: <user set> (%s) ..." % entry_count)
       runtime["auth"] = { "basic": auth["basic"] }
+
+    if 'allow' in cfg:
+      runtime["allow"] = resolve_allow(cfg["allow"], sets, runtime["id"], "%s (%s)" % (urls[0], entry_count))
 
     tls = cfg.get("tls")
     if tls:
@@ -637,7 +689,7 @@ def process_ingress_config(ingress):
     wildcard_provider.update({wildcard: tls for wildcard in wildcards})
     config.append(runtime)
 
-  process_tcp(ingress, providers, runtime_files, tls_domains)
+  process_tcp(ingress, providers, runtime_files, tls_domains, sets)
 
   seen_san=list(seen_san)
   ingress["wildcard"] = {}

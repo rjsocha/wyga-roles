@@ -26,6 +26,15 @@ http:
           - text/xml
           - text/csv
 
+{% for name, ranges in IngressConfig.allow | default({}) | dictsort %}
+    allow-{{ name }}:
+      ipAllowList:
+        sourceRange:
+  {% for range in ranges %}
+          - "{{ range }}"
+  {% endfor %}
+
+{% endfor %}
 {% if IngressConfig.custom.middlewares is defined %}
 {% for custom in IngressConfig.custom.middlewares %}
 {{ custom | indent(4, True) }}
@@ -130,6 +139,19 @@ http:
 {% endif %}
 {% endif %}
 {% endif %}
+
+{% endif %}
+{% if IngressConfig.allow | default({}) %}
+tcp:
+  middlewares:
+{% for name, ranges in IngressConfig.allow | dictsort %}
+    allow-{{ name }}:
+      ipAllowList:
+        sourceRange:
+  {% for range in ranges %}
+          - "{{ range }}"
+  {% endfor %}
+{% endfor %}
 
 {% endif %}
 tls:

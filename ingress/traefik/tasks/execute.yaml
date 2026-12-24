@@ -21,7 +21,7 @@
 
 - name: "Traefik Ingress / Process ..."
   set_fact:
-    IngressConfig: "{{ IngressConfig | process_ingress_config }}"
+    IngressConfig: "{{ IngressConfig | process_ingress_config(host.setup.ingress.allow | default({})) }}"
 
 - debug: var=IngressConfig
   when: ingress_dump_config is defined
