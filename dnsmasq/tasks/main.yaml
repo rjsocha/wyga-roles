@@ -16,7 +16,7 @@
 - name: "dnsmasq / Cast include as list ..."
   set_fact:
     dnsmasq: "{{ dnsmasq | combine({'include': [ dnsmasq.include ]}) }}"
-  when: dnsmasq.include is string
+  when: dnsmasq.include is defined and dnsmasq.include is string
 
 - name: "dnsmasq / Verify include ..."
   assert:
