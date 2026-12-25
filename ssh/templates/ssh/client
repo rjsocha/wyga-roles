@@ -4,6 +4,25 @@
 CanonicalizeHostname yes
 CanonicalDomains {{ ssh_client_canonical | join(' ') }}
 {% endif %}
+{% for entry in ssh_client_host %}
+{% set use = ([entry.use] if entry.use is string else entry.use) if entry.use is defined else [] %}
+
+Host {{ [entry.name] | join(' ') if entry.name is string else entry.name | join(' ') }}
+{% for key, value in entry.items() if key not in ['name', 'use'] %}
+    {{ key }} {{ (value | ternary('yes', 'no')) if value is boolean else value }}
+{% endfor %}
+{% if 'hostkey-ignore' in use %}
+{% if 'StrictHostKeyChecking' not in entry %}
+    StrictHostKeyChecking no
+{% endif %}
+{% if 'UserKnownHostsFile' not in entry %}
+    UserKnownHostsFile /dev/null
+{% endif %}
+{% if 'LogLevel' not in entry %}
+    LogLevel QUIET
+{% endif %}
+{% endif %}
+{% endfor %}
 {% for alias in ssh_client_alias %}
 
 Match final host {{ alias.match | join(',') }}

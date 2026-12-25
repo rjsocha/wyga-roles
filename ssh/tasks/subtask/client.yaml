@@ -5,10 +5,13 @@
 #   canonical: list of domains a short host name is completed with
 #              (CanonicalizeHostname, CanonicalDomains), so that it can
 #              match a pattern of alias
+#   host:      list of Host blocks: name (pattern or list), use (preset or
+#              list: hostkey-ignore) and ssh_config keywords as they are
 - name: "SSH client configuration ..."
   set_fact:
     ssh_client_alias: "{{ host.setup.ssh.client.alias | default([], true) }}"
     ssh_client_canonical: "{{ host.setup.ssh.client.canonical | default([], true) }}"
+    ssh_client_host: "{{ host.setup.ssh.client.host | default([], true) }}"
 
 - name: "Verify SSH client configuration ..."
   assert:
@@ -26,6 +29,17 @@
     fail_msg: "setup.ssh.client: alias is a list of {name, match: [patterns]}, canonical a list of domains; no spaces or commas"
     quiet: true
 
+- name: "Verify SSH client host presets ..."
+  assert:
+    that:
+      - (([entry.use] if entry.use is string else entry.use) | difference(['hostkey-ignore'])) | length == 0
+    fail_msg: "setup.ssh.client.host {{ entry.name }}: use takes hostkey-ignore"
+    quiet: true
+  loop: "{{ ssh_client_host | selectattr('use', 'defined') | list }}"
+  loop_control:
+    loop_var: entry
+    label: "{{ entry.name }}"
+
 - name: "Configure /etc/ssh/ssh_config.d/30-client.conf ..."
   template:
     src: "ssh/client"
@@ -34,9 +48,9 @@
     group: root
     mode: "0644"
     validate: "ssh -G -F %s validate.invalid"
-  when: ssh_client_alias | length > 0 or ssh_client_canonical | length > 0
+  when: ssh_client_alias | length > 0 or ssh_client_canonical | length > 0 or ssh_client_host | length > 0
 
 - name: "Mark /etc/ssh/ssh_config.d/30-client.conf as managed ..."
   set_fact:
     wyga_ssh_files: "{{ wyga_ssh_files + [ 'ssh_config.d/30-client.conf' ] }}"
-  when: ssh_client_alias | length > 0 or ssh_client_canonical | length > 0
+  when: ssh_client_alias | length > 0 or ssh_client_canonical | length > 0 or ssh_client_host | length > 0
