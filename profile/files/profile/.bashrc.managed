@@ -104,9 +104,8 @@ fi
 export VISUAL=vim
 export EDITOR=vim
 
-alias qssh="ssh -4 -o LogLevel=QUIET -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
-alias qrssh="ssh -4 -o LogLevel=QUIET -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -l root"
-alias rssh="ssh -4 -o LogLevel=QUIET -l root"
+alias qssh="ssh -o LogLevel=QUIET -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+alias qrssh="ssh -o LogLevel=QUIET -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -l root"
 alias qscp="scp -o LogLevel=QUIET -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
 alias apt-full-upgrade="sudo apt-get update && sudo apt-get -o APT::Get::Always-Include-Phased-Updates=true dist-upgrade -y"
 alias ps-full="env -u LIBPROC_HIDE_KERNEL ps"
