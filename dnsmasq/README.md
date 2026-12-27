@@ -40,10 +40,9 @@ setup:
         ttl:
           max: 3600                     # max-cache-ttl in seconds, default: not set
       server: [ 192.0.2.53 ]            # upstream resolvers
-      local:                            # server=/zone/address
+      forward:                          # server=/zone/address, one server or a list
         vm: 10.53.53.53
-      reverse:                          # rev-server=network,address (PTR of a network)
-        198.51.100.0/24: 10.53.53.53
+        198.51.100.0/22: [ 10.53.53.53, 10.53.53.54 ]   # network: its reverse zones
       hosts:                            # hostsdir file
         - { ip: 192.0.2.11, name: [ gw.example.net, gw ] }
         - { ip: 192.0.2.12, name: nas.example.net }
@@ -65,8 +64,8 @@ setup:
 ```
 
 `include` lists files in the policy repository (path relative to it, only
-`site/<site>/dnsmasq/<name>.yaml`) holding `hosts`, `record` and `ptr` lists, `dhcp.host` and the `reverse`
-and `local` maps, nothing else. A `local` zone may name one server or a list. Their entries come first, the entries from the policy are appended.
+`site/<site>/dnsmasq/<name>.yaml`) holding `hosts`, `record` and `ptr` lists, `dhcp.host` and the `forward`
+map, nothing else. A `forward` zone may name one server or a list. Their entries come first, the entries from the policy are appended.
 `dhcp.host` from the files is used only when the policy defines `dhcp`. One file shared by several routers keeps the local names in one
 place:
 
@@ -82,6 +81,13 @@ dhcp:
   host:
     - { mac: "52:54:00:12:34:56", ip: 192.0.2.10 }
 ```
+
+A `forward` key with a prefix (CIDR, no host bits) stands for the reverse
+zones of that network: `in-addr.arpa` per octet down to /24, `ip6.arpa` per
+nibble down to /64. `198.51.100.0/22` becomes `100.51.198.in-addr.arpa` ...
+`103.51.198.in-addr.arpa`, `10.1.2.128/25` the zone of its /24,
+`2.1.10.in-addr.arpa`. Every zone gets its own `server=` line per server
+(dnsmasq truncates long configuration lines).
 
 `ptr` gives a second address of a host (VPN, uplink) its name in reverse
 lookups (traceroute, `ping -R`) without adding it to the forward answer of

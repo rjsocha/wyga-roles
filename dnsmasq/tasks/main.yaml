@@ -50,9 +50,8 @@
       - loaded.ansible_facts.dnsmasq_include.ptr | default([]) is sequence
       - loaded.ansible_facts.dnsmasq_include.dhcp | default({}) is mapping
       - loaded.ansible_facts.dnsmasq_include.dhcp.host | default([]) is sequence
-      - loaded.ansible_facts.dnsmasq_include.reverse | default({}) is mapping
-      - loaded.ansible_facts.dnsmasq_include.local | default({}) is mapping
-    fail_msg: "{{ loaded.include }}: only hosts, record and ptr lists, dhcp.host and the reverse and local maps are allowed ..."
+      - loaded.ansible_facts.dnsmasq_include.forward | default({}) is mapping
+    fail_msg: "{{ loaded.include }}: only hosts, record and ptr lists, dhcp.host and the forward map are allowed ..."
     quiet: true
   loop: "{{ dnsmasq_include_loaded.results | default([]) }}"
   loop_control:
@@ -66,8 +65,7 @@
            'hosts': dnsmasq_include_loaded.results | map(attribute='ansible_facts.dnsmasq_include.hosts', default=[]) | flatten(levels=1) + dnsmasq.hosts | default([]),
            'record': dnsmasq_include_loaded.results | map(attribute='ansible_facts.dnsmasq_include.record', default=[]) | flatten(levels=1) + dnsmasq.record | default([]),
            'ptr': dnsmasq_include_loaded.results | map(attribute='ansible_facts.dnsmasq_include.ptr', default=[]) | flatten(levels=1) + dnsmasq.ptr | default([]),
-           'reverse': (dnsmasq_include_loaded.results | map(attribute='ansible_facts.dnsmasq_include.reverse', default={}) | list + [dnsmasq.reverse | default({})]) | combine,
-           'local': (dnsmasq_include_loaded.results | map(attribute='ansible_facts.dnsmasq_include.local', default={}) | list + [dnsmasq.local | default({})]) | combine
+           'forward': (dnsmasq_include_loaded.results | map(attribute='ansible_facts.dnsmasq_include.forward', default={}) | list + [dnsmasq.forward | default({})]) | combine
          }) }}
   when: dnsmasq.include | default([]) | length > 0
 
@@ -86,13 +84,12 @@
       - dnsmasq.listen | length > 0
       - dnsmasq.listen | map('ansible.utils.ipaddr') | select | list | length == dnsmasq.listen | length
       - dnsmasq.server | default([]) is sequence
-      - dnsmasq.local | default({}) is mapping
+      - dnsmasq.forward | default({}) is mapping
       - dnsmasq.record | default([]) is sequence
       - dnsmasq.ptr | default([]) is sequence
-      - dnsmasq.reverse | default({}) is mapping
       - dnsmasq.cache.negative | default(false) is boolean
       - dnsmasq.cache.ttl.max | default(1) | string is regex('^[0-9]+$')
-    fail_msg: "setup.router.dnsmasq: listen must be a list of IP addresses; server a list, local a map, record and ptr lists ..."
+    fail_msg: "setup.router.dnsmasq: listen must be a list of IP addresses; server a list, forward a map, record and ptr lists ..."
     quiet: true
 
 - name: "dnsmasq / Verify records ..."
@@ -108,17 +105,17 @@
     loop_var: record
     label: "{{ record.name | default('UNKNOWN') }}"
 
-- name: "dnsmasq / Verify reverse ..."
+# a network (CIDR) as a forward zone stands for its reverse zones
+- name: "dnsmasq / Verify forward networks ..."
   assert:
     that:
-      - (reverse.key | ansible.utils.ipaddr('net')) is not false
-      - (reverse.value | ansible.utils.ipaddr('address')) is not false
-    fail_msg: "setup.router.dnsmasq.reverse: keys are networks (prefix), values server addresses ..."
+      - (zone | ansible.utils.ipaddr) is not false
+      - zone.split('/')[0] | ansible.utils.ipaddr == zone | ansible.utils.ipaddr('network')
+    fail_msg: "setup.router.dnsmasq.forward: {{ zone }} is not a network (CIDR, no host bits) ..."
     quiet: true
-  loop: "{{ dnsmasq.reverse | default({}) | dict2items }}"
+  loop: "{{ dnsmasq.forward | default({}) | list | select('search', '/') | list }}"
   loop_control:
-    loop_var: reverse
-    label: "{{ reverse.key }}"
+    loop_var: zone
 
 - name: "dnsmasq / Verify ptr ..."
   assert:
