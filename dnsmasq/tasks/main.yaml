@@ -258,7 +258,7 @@
     label: "{{ unmanaged.path }}"
   notify: dnsmasq-restart
 
-# hostsdir: new, changed and deleted files are picked up through inotify
+# addn-hosts and dhcp-hostsfile are read at start and on SIGHUP only
 - name: "dnsmasq / {{ dnsmasq_hostsdir }}/{{ dnsmasq_file }} ..."
   template:
     src: dnsmasq/hosts
@@ -266,16 +266,16 @@
     owner: root
     group: root
     mode: "0644"
+  notify: dnsmasq-reload
   when: dnsmasq.hosts | default([]) | length > 0
 
 - name: "dnsmasq / Remove {{ dnsmasq_hostsdir }}/{{ dnsmasq_file }} ..."
   file:
     path: "{{ dnsmasq_hostsdir }}/{{ dnsmasq_file }}"
     state: absent
+  notify: dnsmasq-reload
   when: dnsmasq.hosts | default([]) | length == 0
 
-# dhcp-hostsdir: new and changed files are picked up through inotify,
-# removed reservations stay until SIGHUP - hence the reload
 - name: "dnsmasq / {{ dnsmasq_dhcpdir }}/{{ dnsmasq_file }} ..."
   template:
     src: dnsmasq/dhcp-hosts
