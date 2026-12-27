@@ -56,6 +56,7 @@ Metric={{ route.metric }}
 RouteMetric=100
 UseMTU=yes
 UseHostname={{ 'yes' if interface.dhcp.usehostname | default(false) else 'no' }}
+UseDNS={{ 'yes' if interface.dhcp.usedns | default(true) else 'no' }}
 {% if interface.cid is defined %}
 ClientIdentifier={{ interface.cid }}
 {% endif %}

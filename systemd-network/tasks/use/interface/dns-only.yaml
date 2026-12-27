@@ -1,3 +1,44 @@
-- name: "Apply static/interface template ..."
+---
+# domains: names get the routing prefix ~, a network (CIDR) becomes its reverse
+# zones: in-addr.arpa per octet down to /24, ip6.arpa per nibble down to /64;
+# a longer prefix gets the zone that contains it (10.1.2.128/25 -> 2.1.10.in-addr.arpa)
+- name: "Verify domains ..."
+  assert:
+    that:
+      - interface_entry.domains | default([]) is sequence
+      - interface_entry.domains | default([]) is not string
+      - dns_bad | length == 0
+    fail_msg: "dns/{{ ifparam }}: domains is a list of names and networks (CIDR, no host bits): {{ dns_bad | join(', ') }} ..."
+    quiet: true
+  vars:
+    dns_bad: >-
+      {%- set out = [] -%}
+      {%- for domain in ifdomains if domain is search('/') -%}
+        {%- if not domain | ansible.utils.ipaddr or domain.split('/')[0] | ansible.utils.ipaddr != domain | ansible.utils.ipaddr('network') -%}
+          {%- set _ = out.append(domain) -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: "Apply dns/interface template ..."
   set_fact:
-    interface: "{{ {} | combine({'match': {'name': ifparam }, 'method': 'dns', 'domains': ifdomains }) | combine(interface_entry) | combine({'use': omit}) }}"
+    interface: "{{ {} | combine({'match': {'name': ifparam }, 'method': 'dns'}) | combine(interface_entry) | combine({'use': omit, 'domains': dns_domains | unique | join(' ')}) }}"
+  vars:
+    dns_domains: >-
+      {%- set out = [] -%}
+      {%- for domain in ifdomains -%}
+        {%- if domain is search('/') -%}
+          {%- set net = domain | ansible.utils.ipaddr('subnet') -%}
+          {%- set step = 4 if net | ansible.utils.ipv6 else 8 -%}
+          {%- set prefix = net.split('/')[1] | int -%}
+          {%- set zone = [((prefix + step - 1) // step) * step, 64 if step == 4 else 24] | min -%}
+          {%- set base = (net.split('/')[0] ~ '/' ~ ([prefix, zone] | min)) | ansible.utils.ipaddr('subnet') -%}
+          {%- for index in range(2 ** ([zone - prefix, 0] | max)) -%}
+            {%- set labels = base | ansible.utils.ipsubnet(zone, index) | ansible.utils.ipaddr('network') | ansible.utils.ipaddr('revdns') | regex_replace('\\.$', '') | split('.') -%}
+            {%- set _ = out.append('~' ~ labels[-(zone // step + 2):] | join('.')) -%}
+          {%- endfor -%}
+        {%- else -%}
+          {%- set _ = out.append(domain if domain is match('~') else '~' ~ domain) -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ out }}

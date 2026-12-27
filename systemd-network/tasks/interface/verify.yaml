@@ -17,7 +17,7 @@
             or interface_entry.use is regex('(?i)^static/([a-f0-9]{2}:){5}[a-f0-9]{2}$')
             or interface_entry.use is regex('(?i)^static/([a-z0-9@.+_-]){1,16}$')
             or interface_entry.use is regex('(?i)^up/([a-z0-9@.+_-]){1,16}$')
-            or interface_entry.use is regex('(?i)^dns/([a-z0-9@.+_-]){1,16}/(.+)$')
+            or interface_entry.use is regex('(?i)^dns/([a-z0-9@.+_-]){1,16}(/.+)?$')
         msg: "Unable to continue, check interface configuration for {{ interface_entry.use }} ..."
 
     - name: "Verify loopback template ..."
