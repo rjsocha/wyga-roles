@@ -96,7 +96,7 @@ def usage():
   {paint(c, ME + ' ip|console')} <name>
 
   {paint(d, 'stop')}      shuts the guest down (same as {paint(d, 'shutdown')}), {paint(d, 'force-stop')} powers off at once
-  {paint(d, 'protect')}   blocks stop, shutdown, force-stop, undefine and purge
+  {paint(d, 'protect')}   blocks undefine and purge
 
   create options:
     {paint(d, 'image:')}<name|alias>    image from the table ({paint(d, ME + ' images')}), default {DEFIMAGE}
@@ -108,6 +108,7 @@ def usage():
     {paint(d, 'if:1')}                  no second interface in the internal network
     {paint(d, 'bridge:')}<bridge>       first interface on this bridge instead of network {NETWORK}
     {paint(d, '+bridge:')}<bridge>      additional interface on a bridge
+    {paint(d, 'ip:')}<address>          DHCP reservation in network {NETWORK} (must be running)
     {paint(d, 'fw:')}bios|uefi          firmware (also {paint(d, 'firmware:')}), default bios
     {paint(d, 'vsock:')}on|off|<cid>    vsock device (ssh vsock/<cid> from the host), default on (CID from libvirt)
     {paint(d, 'explain:on')}            print the commands, do nothing"""
@@ -389,6 +390,28 @@ def immutable():
     die(f"{INSTANCE} is immutable, can't create new virtual machine")
 
 
+# MAC of the interface in the internal network, derived from the machine name.
+def guestmac(name):
+  digest = hashlib.md5(name.encode()).hexdigest()
+  return '52:54:00:' + ':'.join(digest[i:i + 2] for i in (0, 2, 4))
+
+
+def netrunning():
+  try:
+    return bool(conn().networkLookupByName(NETWORK).isActive())
+  except libvirt.libvirtError:
+    return False
+
+
+# DHCP reservation in the running network only (AFFECT_LIVE).
+def reserve(name, ip, mac):
+  conn().networkLookupByName(NETWORK).update(
+    libvirt.VIR_NETWORK_UPDATE_COMMAND_ADD_LAST,
+    libvirt.VIR_NETWORK_SECTION_IP_DHCP_HOST, -1,
+    f"<host mac='{mac}' name='{name}' ip='{ip}'/>",
+    libvirt.VIR_NETWORK_UPDATE_AFFECT_LIVE)
+
+
 def cmdcreate(args):
   if not args or not args[0]:
     die('missing name...')
@@ -396,7 +419,7 @@ def cmdcreate(args):
   if not checkname(name):
     sys.exit(1)
   cpu, ram, size, img = DEFCPU, DEFRAM, DEFSIZE, DEFIMAGE
-  mac = bridge = public = ''
+  mac = bridge = public = ipaddr = ''
   onlyone = explain = False
   fw = 'bios'
   extra = []
@@ -434,6 +457,11 @@ def cmdcreate(args):
       if not PUBBRIDGE:
         die(f'no bridge line in {PUBLICFILE}')
       mac, bridge = value, PUBBRIDGE
+    elif low.startswith('ip:'):
+      if (not re.fullmatch(r'([0-9]{1,3}\.){3}[0-9]{1,3}', value)
+          or any(int(part) > 255 for part in value.split('.'))):
+        die('incorrect IP address!')
+      ipaddr = value
     elif low in ('if:1', 'if:one'):
       onlyone = True
     elif low.startswith('bridge:'):
@@ -464,20 +492,27 @@ def cmdcreate(args):
   disk = f'{INSTANCE}/{name}.vm'
 
   tap = 'vm-' + hashlib.md5(name.encode()).hexdigest()[22:32]
+  guest = guestmac(name) if ipaddr else ''
+  internal = f'network={NETWORK},model=virtio' + (f',mac={guest}' if guest else '')
   opts = []
   n = 1
+  hasinternal = False
   if bridge:
     opts += ['--network', f"bridge={bridge},model=virtio{',mac=' + mac.upper() if mac else ''},target={tap}-{n}"]
     n += 1
     if bridge == PUBBRIDGE and PUBBRIDGE and not onlyone:
-      opts += ['--network', f'network={NETWORK},model=virtio,target={tap}-{n}']
+      opts += ['--network', f'{internal},target={tap}-{n}']
+      hasinternal = True
       n += 1
   else:
-    opts += ['--network', f'network={NETWORK},model=virtio,target={tap}-{n}']
+    opts += ['--network', f'{internal},target={tap}-{n}']
+    hasinternal = True
     n += 1
   for br in extra:
     opts += ['--network', f'bridge={br},model=virtio,target={tap}-{n}']
     n += 1
+  if ipaddr and not hasinternal:
+    die(f'ip: no interface in network {NETWORK}')
   if fw == 'uefi':
     opts += ['--boot', 'uefi']
   if vsock:
@@ -497,6 +532,8 @@ def cmdcreate(args):
                 ['qemu-img', 'convert', '-q', '-O', 'qcow2', imgfile, disk],
                 ['chmod', '0600', '--', disk],
                 ['qemu-img', 'resize', '-q', disk, f'{size}G'],
+                *([['virsh', 'net-update', NETWORK, 'add', 'ip-dhcp-host',
+                    f"<host mac='{guest}' name='{name}' ip='{ipaddr}'/>", '--live']] if ipaddr else []),
                 install,
                 ['virsh', 'autostart', name]):
       print(shell(*cmd), file=sys.stderr)
@@ -514,6 +551,8 @@ def cmdcreate(args):
     if os.path.lexists(marker):
       with open(marker) as f:
         die(f'public address {public} is used by {f.read().strip()}')
+  if ipaddr and not netrunning():
+    die(f'network {NETWORK} is not running')
   immutable()
   fetch(os.path.basename(imgfile))
   fmt = imgformat(imgfile)
@@ -539,7 +578,14 @@ def cmdcreate(args):
     except OSError as e:
       output += f'{e}\n'
       ok = False
-  ok = ok and step(['qemu-img', 'resize', '-q', disk, f'{size}G']) and step(install)
+  ok = ok and step(['qemu-img', 'resize', '-q', disk, f'{size}G'])
+  if ok and ipaddr:
+    try:
+      reserve(name, ipaddr, guest)
+    except libvirt.libvirtError as e:
+      output += f'error: {e.get_error_message()}\n'
+      ok = False
+  ok = ok and step(install)
   if ok:
     try:
       conn().lookupByName(name).setAutostart(1)
@@ -573,16 +619,10 @@ def onestart(name):
 
 
 def oneforcestop(name):
-  if protected(name):
-    error(f'{name} is protected')
-    return False
   return run(name, 'force-stop', 'stopping', 'stopped', lambda: lookup(name).destroy())
 
 
 def oneshutdown(name):
-  if protected(name):
-    error(f'{name} is protected')
-    return False
   flags = libvirt.VIR_DOMAIN_SHUTDOWN_GUEST_AGENT | libvirt.VIR_DOMAIN_SHUTDOWN_ACPI_POWER_BTN
   return run(name, 'shutdown', 'shutting down', 'shut down', lambda: lookup(name).shutdownFlags(flags))
 

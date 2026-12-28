@@ -35,3 +35,38 @@
   include_role:
     name: wyga/policy-validate
     tasks_from: confidential
+
+# policy.confidential: dotted paths below confidential the host needs; checked before any change.
+- name: "Verify declared secrets ..."
+  assert:
+    that:
+      - host.confidential | default([]) | type_debug == 'list'
+      - host.confidential | default([]) | reject('string') | list | length == 0
+    fail_msg: "{{ host.hostname }}: policy.confidential must be a list of dotted paths (e.g. bird.password.home)"
+    quiet: true
+
+- name: "Verify declared secrets are present ..."
+  assert:
+    that:
+      - missing | length == 0
+    fail_msg: "{{ host.hostname }}: missing confidential: {{ missing | join(', ') }}"
+    quiet: true
+  vars:
+    missing_json: >-
+      {%- set out = [] -%}
+      {%- for path in host.confidential | default([]) -%}
+        {%- set ns = namespace(node=confidential, found=true) -%}
+        {%- for part in path.split('.') -%}
+          {%- if ns.found and ns.node is mapping and part in ns.node -%}
+            {%- set ns.node = ns.node[part] -%}
+          {%- else -%}
+            {%- set ns.found = false -%}
+          {%- endif -%}
+        {%- endfor -%}
+        {%- if not ns.found -%}
+          {%- set _ = out.append(path) -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ out | to_json }}
+    missing: "{{ missing_json | from_json }}"
+  when: host.confidential | default([]) | length > 0

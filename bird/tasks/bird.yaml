@@ -34,15 +34,46 @@
 - name: "Bird / Verify included files ..."
   assert:
     that:
-      - loaded.ansible_facts.bird_include is mapping
-      - loaded.ansible_facts.bird_include.prefix | default({}) is mapping
-      - loaded.ansible_facts.bird_include.static | default([]) | type_debug == 'list'
-    fail_msg: "{{ loaded.include }}: only prefix (map) and static (list) are allowed ..."
+      - inc is mapping
+      - (inc.active is not defined
+         and inc.prefix | default({}) is mapping
+         and inc.static | default([]) | type_debug == 'list'
+         and inc | difference(['prefix', 'static']) | length == 0)
+        or (inc.active is string
+            and inc.prefix is mapping
+            and inc.active in inc.prefix
+            and inc | difference(['prefix', 'active']) | length == 0
+            and inc.prefix | list | select('match', '^[a-z][a-z0-9_]*$') | list | length == inc.prefix | length
+            and inc.prefix.values() | select('string') | list | length == inc.prefix | length
+            and inc.prefix.values() | map('ansible.utils.ipv6', 'net') | select | list | length == inc.prefix | length)
+    fail_msg: "{{ loaded.include }}: either prefix (map of prefix lists) and static (list), or prefix (map of name: IPv6 prefix) and active (one of those names) ..."
     quiet: true
   loop: "{{ bird_include_loaded.results | default([]) }}"
   loop_control:
     loop_var: loaded
     label: "{{ loaded.include }}"
+  vars:
+    inc: "{{ loaded.ansible_facts.bird_include }}"
+
+- name: "Bird / Prefix sets of included files ..."
+  set_fact:
+    bird_include_prefix: "{{ bird_include_prefix | default([]) + [ sets_json | from_json ] }}"
+  loop: "{{ bird_include_loaded.results | default([]) }}"
+  loop_control:
+    loop_var: loaded
+    label: "{{ loaded.include }}"
+  vars:
+    inc: "{{ loaded.ansible_facts.bird_include }}"
+    sets_json: >-
+      {%- if inc.active is defined -%}
+      {%- set sets = {'lan6': [ inc.prefix[inc.active] ]} -%}
+      {%- for name in inc.prefix -%}
+      {%- set _ = sets.update({'uplink6_' ~ name: ([ '::/0' ] if name == inc.active else [])}) -%}
+      {%- endfor -%}
+      {{ sets | to_json }}
+      {%- else -%}
+      {{ inc.prefix | default({}) | to_json }}
+      {%- endif -%}
 
 - name: "Bird / Verify include prefix sets are not redefined ..."
   assert:
@@ -52,14 +83,14 @@
     fail_msg: "setup.bird: a prefix set is defined more than once (include files and policy) ..."
     quiet: true
   vars:
-    included_sets: "{{ bird_include_loaded.results | default([]) | map(attribute='ansible_facts.bird_include.prefix', default={}) | map('list') | flatten }}"
+    included_sets: "{{ bird_include_prefix | map('list') | flatten }}"
   when: bird_setup.include | default([]) | length > 0
 
 - name: "Bird / Merge include ..."
   set_fact:
     bird_setup: >-
       {{ bird_setup | combine({
-           'prefix': (bird_include_loaded.results | map(attribute='ansible_facts.bird_include.prefix', default={}) | list + [bird_setup.prefix | default({})]) | combine,
+           'prefix': (bird_include_prefix + [bird_setup.prefix | default({})]) | combine,
            'static': bird_include_loaded.results | map(attribute='ansible_facts.bird_include.static', default=[]) | flatten(levels=1) + bird_setup.static | default([])
          }) }}
   when: bird_setup.include | default([]) | length > 0
@@ -99,10 +130,9 @@
     that:
       - prefix_set.key is match('^[a-z][a-z0-9_]*$')
       - prefix_set.value | type_debug == 'list'
-      - prefix_set.value | length > 0
       - nets | select('search', '/') | list | length == nets | length
       - (nets | map('ansible.utils.ipv4') | select | list | length == nets | length) or (nets | map('ansible.utils.ipv6') | select | list | length == nets | length)
-    fail_msg: "setup.bird.prefix.{{ prefix_set.key }}: a non-empty list of IPv4 or of IPv6 prefixes (one family per set), optionally ending with +, - or {a,b}"
+    fail_msg: "setup.bird.prefix.{{ prefix_set.key }}: a list of IPv4 or of IPv6 prefixes (one family per set), optionally ending with +, - or {a,b}; an empty list matches nothing"
     quiet: true
   loop: "{{ bird_setup.prefix | default({}) | dict2items }}"
   loop_control:
@@ -111,13 +141,14 @@
   vars:
     nets: "{{ prefix_set.value | map('regex_replace', '([+-]|\\{[0-9]+,[0-9]+\\})$', '') | list }}"
 
-- name: "Bird / IPv6 prefix sets ..."
+- name: "Bird / Empty and IPv6 prefix sets ..."
   set_fact:
-    bird_sets6: "{{ bird_setup.prefix | default({}) | dict2items | selectattr('value.0', 'search', ':') | map(attribute='key') | list }}"
+    bird_sets_empty: "{{ bird_setup.prefix | default({}) | dict2items | selectattr('value', 'equalto', []) | map(attribute='key') | list }}"
+    bird_sets6: "{{ bird_setup.prefix | default({}) | dict2items | rejectattr('value', 'equalto', []) | selectattr('value.0', 'search', ':') | map(attribute='key') | list }}"
 
 - name: "Bird / IPv6 in use ..."
   set_fact:
-    bird_v6: "{{ (bird_setup.peer | default([]) | selectattr('ip', 'search', ':') | list | length > 0) or (bird_setup.static | default([]) | selectattr('prefix', 'in', bird_sets6) | list | length > 0) or (bird_setup.radv is defined) }}"
+    bird_v6: "{{ (bird_setup.peer | default([]) | selectattr('ip', 'search', ':') | list | length > 0) or (bird_setup.peer | default([]) | selectattr('ipv6', 'defined') | list | length > 0) or (bird_setup.static | default([]) | selectattr('prefix', 'in', bird_sets6) | list | length > 0) or (bird_setup.radv is defined) }}"
 
 - name: "Bird / Verify peers ..."
   assert:
@@ -126,8 +157,11 @@
       - peer.ip | ansible.utils.ipaddr('address') is not false
       - peer.local is not defined or (peer.local | ansible.utils.ipaddr('address') is not false and (':' in peer.local) == (':' in peer.ip))
       - peer.as is not defined or peer.as | int > 0
+      - peer.rs | default(false) is boolean
+      - peer.ipv6 is not defined or (peer.ipv6 is mapping and ':' not in peer.ip)
+      - peer.ipv6 is not defined or peer.rs | default(false) or (peer.ipv6.next_hop is defined and peer.ipv6.next_hop | ansible.utils.ipv6('address') is not false)
       - peer.auth is not defined or (peer.auth is match('^[a-z0-9_-]+$') and confidential.bird.password[peer.auth] is defined)
-    fail_msg: "setup.bird.peer {{ peer.name | default('?') }}: name and ip (IPv4 or IPv6) are required, local is of the same family as ip, auth names a password in confidential.bird.password"
+    fail_msg: "setup.bird.peer {{ peer.name | default('?') }}: name and ip (IPv4 or IPv6) are required, local is of the same family as ip, auth names a password in confidential.bird.password, rs is a boolean, ipv6 (a map: next_hop, import, export) only on an IPv4 peer, next_hop is an IPv6 address and is required unless rs"
     quiet: true
   loop: "{{ bird_setup.peer | default([]) }}"
   loop_control:
@@ -146,15 +180,15 @@
             and communities | map('join', ',') | select('match', '^[0-9]+,[0-9]+$') | list | length == communities | length
             and spec.prepend | default(0) | string is match('^[0-9]+$')
             and spec.local_pref | default(0) | string is match('^[0-9]+$'))
-      - (refs | difference(bird_sets6) | length == 0) if ':' in peer_dir[0].ip else (refs | intersect(bird_sets6) | length == 0)
+      - (refs | difference(bird_sets_empty) | difference(bird_sets6) | length == 0) if (':' in peer_dir[0].ip or peer_dir[0].v6 | default(false)) else (refs | intersect(bird_sets6) | length == 0)
     fail_msg: "setup.bird.peer {{ peer_dir[0].name }}.{{ peer_dir[1] }}: all, none, a list of prefix sets, or a map of accept, reject (prefix, community), community, prepend, local_pref; prefix sets of the peer's address family only"
     quiet: true
-  loop: "{{ bird_setup.peer | default([]) | product(['import', 'export']) | list }}"
+  loop: "{{ (bird_setup.peer | default([]) | product(['import', 'export']) | list) + (bird_setup.peer | default([]) | selectattr('ipv6', 'defined') | map('combine', {'v6': true}) | product(['import', 'export']) | list) }}"
   loop_control:
     loop_var: peer_dir
-    label: "{{ peer_dir[0].name }}.{{ peer_dir[1] }}"
+    label: "{{ peer_dir[0].name }}.{{ 'ipv6.' if peer_dir[0].v6 | default(false) else '' }}{{ peer_dir[1] }}"
   vars:
-    spec: "{{ peer_dir[0][peer_dir[1]] | default('none') }}"
+    spec: "{{ (peer_dir[0].ipv6[peer_dir[1]] if peer_dir[0].v6 | default(false) else peer_dir[0][peer_dir[1]]) | default('none') }}"
     sets: "{{ bird_setup.prefix | default({}) | list }}"
     communities: "{{ (spec.community | default([]) + (spec.reject | default({})).community | default([])) if spec is mapping else [] }}"
     refs: "{{ (spec if (spec is sequence and spec is not string and spec is not mapping) else []) + (((spec.accept | default([])) if (spec.accept | default([]) is sequence and spec.accept | default([]) is not string) else []) + (spec.reject | default({})).prefix | default([]) if spec is mapping else []) }}"
@@ -167,7 +201,7 @@
       - bird_setup.prefix[route.prefix] | select('match', '.*([+-]|\\{[0-9]+,[0-9]+\\})$') | list | length == 0
       - route.via is defined
       - route.via | ansible.utils.ipaddr('address') is not false
-      - (':' in route.via) == (route.prefix in bird_sets6)
+      - route.prefix in bird_sets_empty or (':' in route.via) == (route.prefix in bird_sets6)
     fail_msg: "setup.bird.static: every entry needs prefix (a prefix set without +, - or {a,b}) and via (an address of the same family as the set)"
     quiet: true
   loop: "{{ bird_setup.static | default([]) }}"
@@ -180,9 +214,10 @@
     that:
       - bird_setup.kernel | default({}) is mapping
       - bird_setup.kernel.learn | default('none') in ['none', 'static']
+      - bird_setup.kernel.export | default(true) is boolean
       - bird_setup.kernel.table6 | default(254) | string is regex('^[0-9]+$')
       - bird_setup.kernel.table6 | default(254) | int > 0
-    fail_msg: "setup.bird.kernel: learn (none or static), table6 (kernel table number for IPv6 routes)"
+    fail_msg: "setup.bird.kernel: learn (none or static), export (true or false), table6 (kernel table number for IPv6 routes)"
     quiet: true
 
 - name: "Bird / Verify radv ..."
@@ -196,7 +231,7 @@
       - bird_setup.radv.prefix is sequence
       - bird_setup.radv.prefix is not string
       - bird_setup.radv.prefix | length > 0
-      - bird_setup.radv.prefix | difference(bird_sets6) | length == 0
+      - bird_setup.radv.prefix | difference(bird_sets6 + bird_sets_empty) | length == 0
       - bird_setup.radv.trigger is not defined or bird_setup.radv.trigger | ansible.utils.ipv6('net') is not false
       - bird_setup.radv.preferred | default(0) | string is regex('^[0-9]+$')
     fail_msg: "setup.bird.radv: interface, prefix (list of IPv6 prefix sets), optional trigger (IPv6 network), optional preferred (seconds)"
