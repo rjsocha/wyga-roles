@@ -63,6 +63,9 @@ GatewayOnLink=yes
 {% if route.metric is defined %}
 Metric={{ route.metric }}
 {% endif %}
+{% if route.table is defined %}
+Table={{ route.table }}
+{% endif %}
 {% endfor %}
 {% for rule in interface.rule | default([]) %}
 

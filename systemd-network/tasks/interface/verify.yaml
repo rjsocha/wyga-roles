@@ -206,7 +206,8 @@
       - route.to == "default" or route.to | ansible.utils.ipaddr('net') is not false
       - route.via is not defined or route.via | ansible.utils.ipaddr('address') is not false
       - route.metric | default(0) | string is regex('^[0-9]+$')
-    msg: "'to' and either 'via' or 'type' are required, 'to' must be either 'default' or a valid IPv4 or IPv6 destination, 'via' must contain a valid IPv4 or IPv6 address, 'metric' a number"
+      - route.table is not defined or (route.table | string is regex('^[0-9]+$') and route.table | int > 0)
+    msg: "'to' and either 'via' or 'type' are required, 'to' must be either 'default' or a valid IPv4 or IPv6 destination, 'via' must contain a valid IPv4 or IPv6 address, 'metric' and 'table' a number"
   loop: "{{ interface.route }}"
   loop_control:
     loop_var: route
