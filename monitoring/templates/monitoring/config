@@ -6,5 +6,5 @@ declare -A CMK_AGENT_URL=()
 {% for agent in agents %}
 CMK_AGENT_HOST+=( "{{ agent }}" )
 CMK_AGENT_TOKEN['{{ agent }}']="{{ token[agent] }}"
-CMK_AGENT_URL['{{ agent }}']="https://{{ access[agent].auth }}@{{ agent }}/push-agent/passive"
+CMK_AGENT_URL['{{ agent }}']="{{ access[agent].scheme | default('https') }}://{{ access[agent].auth }}@{{ agent }}/push-agent/passive"
 {% endfor %}
