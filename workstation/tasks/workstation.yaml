@@ -50,6 +50,38 @@
     owner: root
     mode: 0644
 
+- name: "Workstation / Wakeup / Verify ..."
+  assert:
+    that:
+      - host.setup.workstation.wakeup.disable is sequence
+      - host.setup.workstation.wakeup.disable is not string
+      - host.setup.workstation.wakeup.disable | rejectattr('usb', 'defined') | list | length == 0
+      - host.setup.workstation.wakeup.disable | map(attribute='usb') | map('string') | reject('match', '^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$') | list | length == 0
+    fail_msg: "setup.workstation.wakeup.disable: a list of devices, each 'usb: vvvv:pppp' (USB vendor:product id)"
+    quiet: true
+  when: host.setup.workstation.wakeup.disable is defined
+
+- name: "Workstation / Wakeup / udev rules ..."
+  template:
+    src: udev/wakeup.rules
+    dest: /etc/udev/rules.d/90-wyga-wakeup.rules
+    group: root
+    owner: root
+    mode: 0644
+  register: workstation_wakeup_rules
+  when: host.setup.workstation.wakeup.disable is defined
+
+- name: "Workstation / Wakeup / udev rules / Remove ..."
+  file:
+    path: /etc/udev/rules.d/90-wyga-wakeup.rules
+    state: absent
+  register: workstation_wakeup_rules_removed
+  when: host.setup.workstation.wakeup.disable is not defined
+
+- name: "Workstation / Wakeup / udev reload ..."
+  shell: udevadm control --reload && udevadm trigger --action=add --subsystem-match=usb
+  when: workstation_wakeup_rules is changed or workstation_wakeup_rules_removed is changed
+
 - name: "Workstation / Deskflow ..."
   block:
     - name: "Workstation / Check  ..."

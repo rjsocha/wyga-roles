@@ -1,0 +1,6 @@
+#jinja2: trim_blocks: True, lstrip_blocks: True
+# {{ ansible_managed }}
+{% for device in host.setup.workstation.wakeup.disable %}
+{% set id = (device.usb | lower).split(":") %}
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="{{ id[0] }}", ATTR{idProduct}=="{{ id[1] }}", ATTR{power/wakeup}="disabled"
+{% endfor %}
