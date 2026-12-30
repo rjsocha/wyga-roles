@@ -185,6 +185,22 @@
         loop_var: entry
         label: "{{ entry.ip | default('UNKNOWN') }}"
 
+    - name: "dnsmasq / Verify DHCP tags ..."
+      assert:
+        that:
+          - dnsmasq.dhcp.tag | default([]) is sequence
+          - entry.name is defined
+          - entry.name is regex('^[a-z0-9][a-z0-9_-]*$')
+          - entry.mac is defined
+          - entry.mac is regex('(?i)^([a-f0-9*]{1,2}:){5}[a-f0-9*]{1,2}$')
+          - (entry.router | default('0.0.0.0') | ansible.utils.ipv4) is not false
+        fail_msg: "setup.router.dnsmasq.dhcp.tag: every entry needs name and mac (wildcards allowed), router an IPv4 address ..."
+        quiet: true
+      loop: "{{ dnsmasq.dhcp.tag | default([]) }}"
+      loop_control:
+        loop_var: entry
+        label: "{{ entry.name | default('UNKNOWN') }}"
+
     - name: "dnsmasq / Verify DHCP hosts are unique ..."
       assert:
         that:

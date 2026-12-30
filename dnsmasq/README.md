@@ -61,7 +61,12 @@ setup:
         search: [ vm, example.net ]
         host:                           # dhcp-hostsdir file: mac,ip[,name]
           - { mac: "52:54:00:12:34:56", ip: 192.0.2.10, name: ws }
+        tag:                            # dhcp-mac=set:<name>,<mac>, options per tag
+          - { name: libvirt, mac: "52:54:00:*:*:*", router: 192.0.2.254 }
 ```
+
+`dhcp.tag` marks clients by MAC (wildcards allowed) and gives them their own
+`router`; a tagged option wins over the untagged `dhcp.router`.
 
 `include` lists files in the policy repository (path relative to it, only
 `site/<site>/dnsmasq/<name>.yaml`) holding `hosts`, `record` and `ptr` lists, `dhcp.host` and the `forward`
