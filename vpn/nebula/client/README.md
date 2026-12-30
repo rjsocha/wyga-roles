@@ -23,6 +23,7 @@ setup:
         - name: office                 # /etc/site/vpn/<name>, nebula-vpn@<name>
           tun: office0                 # unique on the host
           offloads: false              # optional: udp_offloads + use_offloads, default true
+          port: 4243                   # optional: fixed UDP listen port, default random
           ca: |                        # CA certificate(s) of the network
             -----BEGIN NEBULA CERTIFICATE V2-----
             ...

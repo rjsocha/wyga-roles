@@ -17,6 +17,8 @@
       - nebula_site.route | default([]) is sequence
       - nebula_site.dns is not defined
       - nebula_site.offloads | default(true) is boolean
+      - nebula_site.port | default(0) is integer
+      - nebula_site.port | default(0) >= 0 and nebula_site.port | default(0) <= 65535
     fail_msg: "setup.vpn.client.nebula: every site needs name, ca, crt, key (a path in confidential), tun and lighthouse; DNS of a site belongs to network.interface (use: dns/<tun>/<domain>) ..."
     quiet: true
 

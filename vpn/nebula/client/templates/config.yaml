@@ -18,9 +18,14 @@ lighthouse:
     - "{{ vpn_ip }}"
 {% endfor %}
 
-{% if nebula_site.offloads | default(true) %}
+{% if nebula_site.offloads | default(true) or nebula_site.port | default(0) > 0 %}
 listen:
+{% if nebula_site.port | default(0) > 0 %}
+  port: {{ nebula_site.port }}
+{% endif %}
+{% if nebula_site.offloads | default(true) %}
   udp_offloads: true
+{% endif %}
 
 {% endif %}
 punchy:
