@@ -1,0 +1,40 @@
+---
+- name: "check-mk / Configuration ..."
+  set_fact:
+    checkmk: "{{ {'engine': 'check-mk-agent-push', 'profile': {}, 'with': [], 'extend': []} | combine(host.monitoring['check-mk']) }}"
+
+- name: "check-mk / Verify configuration ..."
+  assert:
+    that:
+      - checkmk.engine in [ 'check-mk-agent-push' ]
+      - checkmk.profile is mapping
+      - checkmk.with is sequence and checkmk.with is not string
+      - checkmk.extend is sequence and checkmk.extend is not string
+      - checkmk.host is defined and checkmk.host is sequence and checkmk.host is not string
+      - checkmk.host | length > 0
+    fail_msg: "monitoring.check-mk: engine is check-mk-agent-push, profile a map, with and extend lists of profile names, host a list of endpoints ..."
+    quiet: true
+
+- name: "check-mk / Verify profiles ..."
+  assert:
+    that:
+      - item in checkmk.profile
+      - checkmk.profile[item] is mapping
+      - checkmk.profile[item].checks | default([]) is sequence
+      - checkmk.profile[item].plugins | default([]) is sequence
+      - checkmk.profile[item].install | default([]) is sequence
+    fail_msg: "monitoring.check-mk: profile {{ item }} (from with or extend) is not defined, or its checks, plugins, install are not lists ..."
+    quiet: true
+  loop: "{{ (checkmk.with + checkmk.extend) | unique }}"
+
+- name: "check-mk / Resolve profiles ..."
+  set_fact:
+    checkmk_active: "{{ active }}"
+    checkmk_checks: "{{ active | map('extract', checkmk.profile) | map(attribute='checks', default=[]) | flatten | unique }}"
+    checkmk_plugins: "{{ active | map('extract', checkmk.profile) | map(attribute='plugins', default=[]) | flatten | unique }}"
+    checkmk_install: "{{ active | map('extract', checkmk.profile) | map(attribute='install', default=[]) | flatten | unique }}"
+  vars:
+    active: "{{ (checkmk.with + checkmk.extend) | unique }}"
+
+- name: "check-mk / Engine {{ checkmk.engine }} ..."
+  include_tasks: "engine/{{ checkmk.engine }}.yaml"

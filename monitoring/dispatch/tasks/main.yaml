@@ -1,0 +1,24 @@
+---
+# monitoring.migrate (temporary, lives as long as the legacy role): true moves
+# the host from setup.monitoring (legacy) to monitoring.check-mk.
+- name: "monitoring / Migration switch ..."
+  set_fact:
+    monitoring_migrate: "{{ host.monitoring is defined and host.monitoring is mapping and host.monitoring.migrate | default(false) | bool }}"
+
+- name: "monitoring / Verify check-mk for a migrated host ..."
+  assert:
+    that:
+      - host.monitoring['check-mk'] is defined
+    fail_msg: "monitoring.migrate is set but monitoring.check-mk is not defined ..."
+    quiet: true
+  when: monitoring_migrate
+
+- name: "monitoring / legacy ..."
+  include_role:
+    name: wyga/monitoring/legacy
+  when: host.setup.monitoring is defined and not monitoring_migrate
+
+- name: "monitoring / check-mk ..."
+  include_role:
+    name: wyga/monitoring/check-mk
+  when: monitoring_migrate

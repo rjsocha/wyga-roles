@@ -142,7 +142,7 @@
 
         - name: "Record certificate state..."
           include_tasks: "certificate/record-state.yaml"
-      when: not ansible_check_mode
+      when: not ansible_check_mode and wyga_generate_certs | length > 0
 
     - name: "Prepare generation list for /etc/ssh/sshd_config"
       block:

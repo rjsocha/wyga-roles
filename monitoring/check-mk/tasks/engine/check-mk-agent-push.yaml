@@ -1,0 +1,153 @@
+---
+- name: "check-mk-agent-push / Verify secrets ..."
+  assert:
+    that:
+      - confidential.monitoring is defined or secret.monitoring is defined
+    fail_msg: "monitoring.check-mk: endpoint credentials are read from confidential.monitoring (or secret.monitoring) ..."
+    quiet: true
+
+- name: "check-mk-agent-push / Load secrets ..."
+  set_fact:
+    checkmk_secrets: "{{ confidential.monitoring if confidential.monitoring is defined else secret.monitoring }}"
+  no_log: true
+
+- name: "check-mk-agent-push / Verify endpoint secrets ..."
+  assert:
+    that:
+      - checkmk_secrets[agent] is defined
+      - checkmk_secrets[agent].auth is defined
+      - checkmk_secrets[agent].token is defined
+    fail_msg: "monitoring.check-mk: endpoint {{ agent }} needs auth and token in confidential.monitoring.{{ agent }} ..."
+    quiet: true
+  loop: "{{ checkmk.host }}"
+  loop_control:
+    loop_var: agent
+    label: "{{ agent }}"
+
+# -e DEBUG=1 shows the resolved configuration.
+- name: "check-mk-agent-push / Resolved configuration ..."
+  debug:
+    msg:
+      - "HOST:     {{ host.hostname }}"
+      - "ENDPOINT: {{ checkmk.host }}"
+      - "PROFILE:  {{ checkmk_active }}"
+      - "INSTALL:  {{ [ 'check-mk-agent-push' ] + checkmk_install }}"
+      - "CHECKS:   {{ checkmk_checks }}"
+      - "PLUGINS:  {{ checkmk_plugins }}"
+  changed_when: true
+  when: DEBUG | default(false) | bool
+
+- name: "check-mk-agent-push / Resolve endpoint tokens (shared or per host) ..."
+  set_fact:
+    checkmk_token: >-
+      {{ checkmk_token | default({}) | combine({
+           agent: ((checkmk_secrets[agent].token ~ ':' ~ host.hostname) | hash('sha256'))
+                  if (checkmk_secrets[agent].per_host | default(false) | bool)
+                  else checkmk_secrets[agent].token
+         }) }}
+  loop: "{{ checkmk.host }}"
+  loop_control:
+    loop_var: agent
+    label: "{{ agent }}"
+  no_log: true
+
+- name: "check-mk-agent-push / Install ..."
+  include_role:
+    name: wyga/install-packages
+  vars:
+    packages: "{{ [ 'check-mk-agent-push' ] + checkmk_install }}"
+
+- name: "check-mk-agent-push / /etc/check_mk/check-mk-agent-push ..."
+  template:
+    src: "check-mk-agent-push/config"
+    dest: "/etc/check_mk/check-mk-agent-push"
+    owner: root
+    group: root
+    mode: "0400"
+  vars:
+    agents: "{{ checkmk.host }}"
+    access: "{{ checkmk_secrets }}"
+    token: "{{ checkmk_token }}"
+    hostname: "{{ host.hostname }}"
+  no_log: true
+
+- name: "check-mk-agent-push / Checks in the depot ..."
+  find:
+    paths: /usr/lib/check_mk_agent/depot.d/check
+    file_type: file
+  register: checkmk_depot_checks
+
+- name: "check-mk-agent-push / Plugins in the depot ..."
+  find:
+    paths: /usr/lib/check_mk_agent/depot.d/plugin
+    file_type: file
+  register: checkmk_depot_plugins
+
+- name: "check-mk-agent-push / Verify checks and plugins are installed ..."
+  assert:
+    that:
+      - missing_checks | length == 0
+      - missing_plugins | length == 0
+    fail_msg: "monitoring.check-mk: not in the depot after install - checks {{ missing_checks }}, plugins {{ missing_plugins }}; is the package in a profile's install list?"
+    quiet: true
+  vars:
+    missing_checks: "{{ checkmk_checks | difference(checkmk_depot_checks.files | map(attribute='path') | map('basename')) }}"
+    missing_plugins: "{{ checkmk_plugins | difference(checkmk_depot_plugins.files | map(attribute='path') | map('basename')) }}"
+  when: not ansible_check_mode
+
+- name: "check-mk-agent-push / Enable checks ..."
+  file:
+    src: "/usr/lib/check_mk_agent/depot.d/check/{{ check }}"
+    dest: "/usr/lib/check_mk_agent/local/{{ check }}"
+    state: link
+    force: true
+  loop: "{{ checkmk_checks }}"
+  loop_control:
+    loop_var: check
+
+- name: "check-mk-agent-push / Unmanaged checks ..."
+  find:
+    paths: /usr/lib/check_mk_agent/local
+    file_type: any
+    excludes: "{{ omit if checkmk_checks | length == 0 else checkmk_checks }}"
+  register: checkmk_cleanup_checks
+
+- name: "check-mk-agent-push / Remove unmanaged checks ..."
+  file:
+    path: "{{ cleanup.path }}"
+    state: absent
+  loop: "{{ checkmk_cleanup_checks.files }}"
+  loop_control:
+    loop_var: cleanup
+    label: "{{ cleanup.path | basename }}"
+
+- name: "check-mk-agent-push / Enable plugins ..."
+  file:
+    src: "/usr/lib/check_mk_agent/depot.d/plugin/{{ plugin }}"
+    dest: "/usr/lib/check_mk_agent/plugins/{{ plugin }}"
+    state: link
+    force: true
+  loop: "{{ checkmk_plugins }}"
+  loop_control:
+    loop_var: plugin
+
+- name: "check-mk-agent-push / Unmanaged plugins ..."
+  find:
+    paths: /usr/lib/check_mk_agent/plugins
+    file_type: any
+    excludes: "{{ omit if checkmk_plugins | length == 0 else checkmk_plugins }}"
+  register: checkmk_cleanup_plugins
+
+- name: "check-mk-agent-push / Remove unmanaged plugins ..."
+  file:
+    path: "{{ cleanup.path }}"
+    state: absent
+  loop: "{{ checkmk_cleanup_plugins.files }}"
+  loop_control:
+    loop_var: cleanup
+    label: "{{ cleanup.path | basename }}"
+
+- name: "check-mk-agent-push / Remove the old passive agent configuration ..."
+  file:
+    path: /etc/check_mk/check-mk-passive-agent
+    state: absent

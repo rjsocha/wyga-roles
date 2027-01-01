@@ -1,0 +1,12 @@
+---
+- name: nut-server-restart
+  systemd:
+    name: nut-server
+    state: restarted
+  when: nut.mode != 'netclient' and not ansible_check_mode
+
+- name: nut-monitor-restart
+  systemd:
+    name: nut-monitor
+    state: restarted
+  when: not ansible_check_mode

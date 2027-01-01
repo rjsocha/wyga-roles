@@ -76,6 +76,18 @@
     loop_var: agent
     label: "{{ agent }}"
 
+# -e DEBUG=1 shows the resolved configuration.
+- name: "Resolved configuration ..."
+  debug:
+    msg:
+      - "HOST:     {{ host.hostname }}"
+      - "ENDPOINT: {{ monitoring_config.host }}"
+      - "INSTALL:  {{ [ monitoring_config.package | default('check-mk-agent-push') ] }}"
+      - "CHECKS:   {{ monitoring_config.checks | default([]) }}"
+      - "PLUGINS:  {{ monitoring_config.plugins | default([]) }}"
+  changed_when: true
+  when: DEBUG | default(false) | bool
+
 - name: "Resolve agent tokens (shared or per host) ..."
   set_fact:
     magent_token: >-

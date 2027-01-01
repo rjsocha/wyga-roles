@@ -1,0 +1,12 @@
+# {{ ansible_managed }}
+{% for user in nut.user %}
+
+[{{ user.name }}]
+  password = {{ confidential.nut.password[user.name] }}
+{% if user.role == 'admin' %}
+  actions = SET FSD
+  instcmds = ALL
+{% else %}
+  upsmon {{ user.role }}
+{% endif %}
+{% endfor %}

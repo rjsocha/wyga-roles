@@ -1,0 +1,199 @@
+---
+- name: "nut / Configuration ..."
+  set_fact:
+    nut: "{{ {'ups': [], 'listen': ['127.0.0.1'], 'user': [], 'monitor': [], 'shutdown': '/sbin/shutdown -h +0'} | combine(host.setup.ups.nut) }}"
+
+- name: "nut / Cast listen as list ..."
+  set_fact:
+    nut: "{{ nut | combine({'listen': [ nut.listen ]}) }}"
+  when: nut.listen is string
+
+- name: "nut / Verify configuration ..."
+  assert:
+    that:
+      - nut.mode is defined
+      - nut.mode in [ 'standalone', 'netserver', 'netclient' ]
+      - nut.ups is sequence
+      - nut.listen is sequence
+      - nut.listen | map('ansible.utils.ipaddr') | select | list | length == nut.listen | length
+      - nut.user is sequence
+      - nut.monitor is sequence
+      - nut.monitor | length > 0
+      - nut.shutdown is string
+      - nut.mode == 'netclient' or nut.ups | length > 0
+      - nut.mode != 'netclient' or nut.ups | length == 0
+    fail_msg: "setup.ups.nut: mode is standalone, netserver or netclient; ups (not on netclient), listen (IP addresses), user, monitor (at least one) are lists, shutdown a command ..."
+    quiet: true
+
+- name: "nut / Verify ups ..."
+  assert:
+    that:
+      - item.name is defined
+      - item.name is match('^[a-z0-9_-]+$')
+      - item.driver | default('usbhid-ups') is match('^[a-z0-9_-]+$')
+      - item.vendor is not defined or (item.vendor is string and item.vendor is match('^[0-9a-f]{4}$'))
+      - item.product is not defined or (item.product is string and item.product is match('^[0-9a-f]{4}$'))
+      - item.serial is not defined or item.serial is string
+      - item.override | default({}) is mapping
+      - item.shutdown is not defined or item.shutdown is mapping
+      - item.shutdown is not defined or item.shutdown.charge is defined or item.shutdown.runtime is defined
+      - (item.shutdown | default({})).charge | default(0) | string is match('^([0-9]|[1-9][0-9]|100)$')
+      - (item.shutdown | default({})).runtime | default(0) | string is match('^[0-9]+$')
+      - item.shutdown is not defined or 'battery.charge.low' not in item.override | default({})
+      - item.shutdown is not defined or 'battery.runtime.low' not in item.override | default({})
+    fail_msg: "setup.ups.nut.ups {{ item.name | default('?') }}: name [a-z0-9_-], vendor and product quoted 4-digit hex strings (\"2e51\"), serial a string, override a map, shutdown a map with charge (0-100) and/or runtime (seconds), not together with override battery.charge.low or battery.runtime.low ..."
+    quiet: true
+  loop: "{{ nut.ups }}"
+  loop_control:
+    label: "{{ item.name | default('?') }}"
+
+- name: "nut / Verify ups names are unique ..."
+  assert:
+    that:
+      - nut.ups | map(attribute='name') | unique | length == nut.ups | length
+    fail_msg: "setup.ups.nut.ups: names must be unique ..."
+    quiet: true
+
+- name: "nut / Verify user ..."
+  assert:
+    that:
+      - item.name is defined
+      - item.name is match('^[a-z0-9_-]+$')
+      - item.role | default('') in [ 'primary', 'secondary', 'admin' ]
+      - confidential.nut.password[item.name] is defined
+    fail_msg: "setup.ups.nut.user {{ item.name | default('?') }}: name [a-z0-9_-], role primary, secondary or admin, password in confidential.nut.password.<name> ..."
+    quiet: true
+  loop: "{{ nut.user }}"
+  loop_control:
+    label: "{{ item.name | default('?') }}"
+
+- name: "nut / Verify monitor ..."
+  assert:
+    that:
+      - item.ups is defined
+      - item.ups is match('^[a-z0-9_-]+@[^ ]+$')
+      - item.power | default(1) | string is match('^[0-9]+$')
+      - item.user is defined
+      - confidential.nut.password[item.user] is defined
+      - item.role | default('') in [ 'primary', 'secondary' ]
+    fail_msg: "setup.ups.nut.monitor {{ item.ups | default('?') }}: ups as <name>@<host>, power a number, user with a password in confidential.nut.password.<user>, role primary or secondary ..."
+    quiet: true
+  loop: "{{ nut.monitor }}"
+  loop_control:
+    label: "{{ item.ups | default('?') }}"
+
+- name: "nut / Check installation ..."
+  stat:
+    path: /etc/nut/nut.conf
+  register: nut_installed
+
+- name: "nut / Install ..."
+  include_role:
+    name: wyga/install-packages
+  vars:
+    packages: "{{ [ 'nut-client' ] if nut.mode == 'netclient' else [ 'nut-server', 'nut-client' ] }}"
+  when: skip_packages is not defined
+
+- name: "nut / Apply udev rules to a UPS already plugged in ..."
+  command: udevadm trigger --subsystem-match=usb --action=change
+  when: not nut_installed.stat.exists and nut.mode != 'netclient' and not ansible_check_mode
+
+- name: "nut / /etc/nut/nut.conf ..."
+  template:
+    src: nut/nut.conf
+    dest: /etc/nut/nut.conf
+    owner: root
+    group: nut
+    mode: "0640"
+  notify:
+    - nut-server-restart
+    - nut-monitor-restart
+
+- name: "nut / /etc/nut/ups.conf ..."
+  template:
+    src: nut/ups.conf
+    dest: /etc/nut/ups.conf
+    owner: root
+    group: nut
+    mode: "0640"
+  register: nut_ups_conf
+  when: nut.mode != 'netclient'
+
+- name: "nut / /etc/nut/upsd.conf ..."
+  template:
+    src: nut/upsd.conf
+    dest: /etc/nut/upsd.conf
+    owner: root
+    group: nut
+    mode: "0640"
+  notify: nut-server-restart
+  when: nut.mode != 'netclient'
+
+- name: "nut / /etc/nut/upsd.users ..."
+  template:
+    src: nut/upsd.users
+    dest: /etc/nut/upsd.users
+    owner: root
+    group: nut
+    mode: "0640"
+  notify: nut-server-restart
+  no_log: true
+  when: nut.mode != 'netclient'
+
+- name: "nut / /etc/site/ups ..."
+  file:
+    path: /etc/site/ups
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: "nut / /etc/nut/upsmon.conf ..."
+  template:
+    src: nut/upsmon.conf
+    dest: /etc/nut/upsmon.conf
+    owner: root
+    group: nut
+    mode: "0640"
+  notify: nut-monitor-restart
+  no_log: true
+
+- name: "nut / Regenerate driver units ..."
+  systemd:
+    name: nut-driver-enumerator
+    state: restarted
+  when: nut.mode != 'netclient' and nut_ups_conf is changed and not ansible_check_mode
+
+- name: "nut / Restart drivers ..."
+  systemd:
+    name: "nut-driver@{{ item.name }}"
+    state: restarted
+  loop: "{{ nut.ups }}"
+  loop_control:
+    label: "{{ item.name }}"
+  notify: nut-server-restart
+  when: nut.mode != 'netclient' and nut_ups_conf is changed and not ansible_check_mode
+
+- name: "nut / Drivers ..."
+  systemd:
+    name: "nut-driver@{{ item.name }}"
+    enabled: true
+    state: started
+  loop: "{{ nut.ups }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: nut.mode != 'netclient' and not ansible_check_mode
+
+- name: "nut / Server ..."
+  systemd:
+    name: nut-server
+    enabled: true
+    state: started
+  when: nut.mode != 'netclient' and not ansible_check_mode
+
+- name: "nut / Monitor ..."
+  systemd:
+    name: nut-monitor
+    enabled: true
+    state: started
+  when: not ansible_check_mode

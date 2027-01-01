@@ -128,8 +128,8 @@
 
 - name: "Monitoring ..."
   include_role:
-    name: wyga/monitoring
-  when: host.setup.monitoring is defined
+    name: wyga/monitoring/dispatch
+  when: host.setup.monitoring is defined or host.monitoring is defined
 
 - name: "Audit ..."
   include_role:
@@ -239,6 +239,11 @@
   include_role:
     name: wyga/vlmcsd
   when: host.setup.router.vlmcsd is defined
+
+- name: "Configure NUT ..."
+  include_role:
+    name: wyga/ups/nut
+  when: host.setup.ups is defined and host.setup.ups is mapping and host.setup.ups.nut is defined
 
 - name: "Configure bird Service ..."
   include_role:
