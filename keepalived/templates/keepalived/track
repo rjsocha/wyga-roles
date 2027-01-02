@@ -1,0 +1,11 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# keepalived track {{ track.name }}: exit 0 while a target answers through {{ track.interface }}
+set -ufo pipefail
+IFS=$'\t\n'
+
+for target in {{ track.target | join(' ') }}
+do
+  ping -q -n -c 1 -W 1 -I {{ track.interface }} "${target}" >/dev/null 2>&1 && exit 0
+done
+exit 1

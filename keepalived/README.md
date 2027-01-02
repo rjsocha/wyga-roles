@@ -26,7 +26,23 @@ setup:
           excluded: [ "fd00::254/64" ]  # virtual_ipaddress_excluded (optional)
           master:
             interface: [ enp1s0 ]     # up only while MASTER (optional)
+          track: [ UPLINK ]           # vrrp_script names (optional)
+      track:                          # optional
+        - name: UPLINK
+          interface: wan0             # ping -I, the uplink of this router
+          target: [ 8.8.8.8, 1.1.1.1 ]
+          interval: 5                 # seconds, default 5
+          fall: 3                     # failures before the weight applies, default 3
+          rise: 2                     # successes before it is lifted, default 2
+          weight: -40                 # added to priority while failing, default -40
 ```
+
+`track`: `/etc/site/keepalived/track-<name>` pings the targets through
+`interface` (`ping -I`, so a fallback default route through another router
+does not count) and succeeds while one of them answers. While it fails, the
+instances that list it get `weight` added to their priority: pick it so a
+router with a dead uplink falls below every healthy one. A weight, not FAULT,
+so when every uplink is down the highest priority still holds the address.
 
 `master.interface`: interfaces brought up (`networkctl up`) when the
 instance becomes MASTER and down on BACKUP, FAULT or STOP, through

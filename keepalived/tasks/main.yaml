@@ -1,7 +1,7 @@
 ---
 - name: "keepalived / Configuration ..."
   set_fact:
-    keepalived: "{{ host.setup.router.keepalived }}"
+    keepalived: "{{ {'track': []} | combine(host.setup.router.keepalived) }}"
 
 - name: "keepalived / Verify configuration ..."
   assert:
@@ -13,6 +13,40 @@
       - keepalived.instance | map(attribute='id') | unique | length == keepalived.instance | length
     fail_msg: "setup.router.keepalived.instance: a non-empty list, names and ids unique ..."
     quiet: true
+
+- name: "keepalived / Verify track ..."
+  assert:
+    that:
+      - keepalived.track is sequence
+      - keepalived.track | map(attribute='name') | unique | length == keepalived.track | length
+    fail_msg: "setup.router.keepalived.track: a list, names unique ..."
+    quiet: true
+
+- name: "keepalived / Verify track scripts ..."
+  assert:
+    that:
+      - track.name is defined
+      - track.name is regex('^[A-Za-z0-9_-]+$')
+      - track.interface is defined
+      - track.interface is string
+      - track.interface is regex('^[A-Za-z0-9_.-]+$')
+      - track.target is defined
+      - track.target is sequence
+      - track.target is not string
+      - track.target | length > 0
+      - track.target | map('ansible.utils.ipaddr') | select | list | length == track.target | length
+      - track.interval | default(5) | string is regex('^[0-9]+$')
+      - track.fall | default(3) | string is regex('^[0-9]+$')
+      - track.rise | default(2) | string is regex('^[0-9]+$')
+      - track.weight | default(-40) | string is regex('^-?[0-9]+$')
+      - track.weight | default(-40) | int >= -253
+      - track.weight | default(-40) | int <= 253
+    fail_msg: "setup.router.keepalived.track: name, interface, target (a list of addresses), optional interval, fall, rise (numbers), weight (-253..253) ..."
+    quiet: true
+  loop: "{{ keepalived.track }}"
+  loop_control:
+    loop_var: track
+    label: "{{ track.name | default('UNKNOWN') }}"
 
 - name: "keepalived / Verify instances ..."
   assert:
@@ -38,7 +72,10 @@
       - instance.excluded | default([]) is sequence
       - instance.excluded | default([]) is not string
       - instance.excluded | default([]) | map('ansible.utils.ipaddr') | select | list | length == instance.excluded | default([]) | length
-    fail_msg: "setup.router.keepalived.instance: name, interface, id (1-255), priority (1-254), address (a list of addresses with prefix), optional excluded (a list of addresses with prefix, not carried in VRRP adverts), optional master.interface (a list) ..."
+      - instance.track | default([]) is sequence
+      - instance.track | default([]) is not string
+      - instance.track | default([]) | difference(keepalived.track | map(attribute='name')) | length == 0
+    fail_msg: "setup.router.keepalived.instance: name, interface, id (1-255), priority (1-254), address (a list of addresses with prefix), optional excluded (a list of addresses with prefix, not carried in VRRP adverts), optional master.interface (a list), optional track (names from setup.router.keepalived.track) ..."
     quiet: true
   loop: "{{ keepalived.instance }}"
   loop_control:
@@ -71,6 +108,34 @@
   loop_control:
     loop_var: instance
     label: "{{ instance.name }}"
+
+- name: "keepalived / Track scripts ..."
+  template:
+    src: keepalived/track
+    dest: "/etc/site/keepalived/track-{{ track.name }}"
+    owner: root
+    group: root
+    mode: "0700"
+  loop: "{{ keepalived.track }}"
+  loop_control:
+    loop_var: track
+    label: "{{ track.name }}"
+
+- name: "keepalived / Looking for unmanaged track scripts ..."
+  find:
+    paths: /etc/site/keepalived
+    patterns: "track-*"
+    excludes: "{{ keepalived.track | map(attribute='name') | map('regex_replace', '^', 'track-') | list }}"
+  register: keepalived_unmanaged_track
+
+- name: "keepalived / Delete unmanaged track scripts ..."
+  file:
+    path: "{{ unmanaged.path }}"
+    state: absent
+  loop: "{{ keepalived_unmanaged_track.files }}"
+  loop_control:
+    loop_var: unmanaged
+    label: "{{ unmanaged.path }}"
 
 - name: "keepalived / Looking for unmanaged notify scripts ..."
   find:
